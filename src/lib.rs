@@ -41,7 +41,7 @@ mod ndim;
 pub use ndim::{MaybeNDim, NDim};
 
 pub use validatrix;
-pub use validatrix::{Valid, Validate};
+pub use validatrix::{DiagnosticError, Level, Policy, Valid, Validate, Validator};
 
 mod any;
 pub use any::AnyOmeFields;
