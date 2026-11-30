@@ -13,13 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - oztest support, including updating/ fixing a lot of validation
 - justfile
 - prek configuration
-- more control over validation with validatrix v0.5
-  - diagnostics of different severity
-  - fail-fast mode
 
 ### Changed
 
 - BREAKING: bump MSRV to 1.88
+- BREAKING: more control over validation with validatrix v0.5
+  - diagnostics of different severity
+  - fail-fast mode
 
 ## [0.3.1](https://github.com/zarrs/ome_zarr_metadata/compare/v0.3.0...v0.3.1) - 2026-04-07
 
