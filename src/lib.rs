@@ -40,6 +40,7 @@ pub use errors::{Error, Result};
 mod ndim;
 pub use ndim::{MaybeNDim, NDim};
 
+pub use validatrix;
 pub use validatrix::{Valid, Validate};
 
 mod any;
