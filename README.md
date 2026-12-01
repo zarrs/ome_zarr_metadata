@@ -11,8 +11,9 @@ A changelog can be found [here](https://github.com/zarrs/ome_zarr_metadata/blob/
 
 ## Version Support
 
-- [x] [0.4](https://ngff.openmicroscopy.org/0.4/)
-- [x] [0.5](https://ngff.openmicroscopy.org/0.5/) (22 November 2024)
+- [x] [0.4](https://ngff.openmicroscopy.org/specifications/0.4/index.html)
+- [x] [0.5](https://ngff.openmicroscopy.org/specifications/0.5/index.html) (22 November 2024)
+- [x] [0.6](https://ngff.openmicroscopy.org/specifications/0.6/index.html) (14 September 2026)
 - [x] Possibly some unreleased RFCs (`--features next`)
 
 ## Features
