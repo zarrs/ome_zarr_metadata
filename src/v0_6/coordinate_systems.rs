@@ -180,7 +180,8 @@ impl Validate for CoordinateSystem {
 ///
 /// - each axis is internally valid
 /// - axis names are unique
-/// - axes are in order ?time, ?, ?space, space, space
+/// - axes are in order `?time, ?, ?space, space, space` (2-3 space axes)
+///   or `?time, ?, array, array+` (2-5 total axes, at least 2 array axes)
 pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticError> {
     if axes.len() < 2 || axes.len() > 5 {
         accum.diagnose(
@@ -192,6 +193,7 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
     let mut done_time = false;
     let mut done_channel_custom = false;
     let mut n_space = 0;
+    let mut n_array = 0;
     let mut names: BTreeSet<&str> = BTreeSet::default();
 
     for (idx, ax) in axes.iter().enumerate() {
@@ -207,6 +209,9 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
         })?;
         match ax.r#type {
             Some(AxisType::Space) => {
+                if n_array > 0 {
+                    accum.diagnose_at(idx, Level::Error, "cannot mix space and array axes")?;
+                }
                 n_space += 1;
                 if n_space > 3 {
                     accum.diagnose_at(
@@ -218,8 +223,16 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
                 done_time = true;
                 done_channel_custom = true;
             }
+            Some(AxisType::Array) => {
+                if n_space > 0 {
+                    accum.diagnose_at(idx, Level::Error, "cannot mix array and space axes")?;
+                }
+                n_array += 1;
+                done_time = true;
+                done_channel_custom = true;
+            }
             Some(AxisType::Time) => {
-                if done_time || done_channel_custom || n_space > 0 {
+                if done_time || done_channel_custom || n_space > 0 || n_array > 0 {
                     accum.diagnose_at(idx, Level::Error, "unexpected time axis")?;
                 }
                 done_time = true;
@@ -228,9 +241,8 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
             | Some(AxisType::Channel)
             | Some(AxisType::Coordinate)
             | Some(AxisType::Displacement)
-            | Some(AxisType::Array)
             | Some(AxisType::Custom(_)) => {
-                if done_channel_custom || n_space > 0 {
+                if done_channel_custom || n_space > 0 || n_array > 0 {
                     accum.diagnose_at(
                         idx,
                         Level::Error,
@@ -242,7 +254,14 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
             }
         }
     }
-    if n_space < 2 {
+    if n_array > 0 {
+        if n_array < 2 {
+            accum.diagnose(
+                Level::Error,
+                format_args!("got {n_array} array axes, expected at least 2"),
+            )?;
+        }
+    } else if n_space < 2 {
         accum.diagnose(
             Level::Error,
             format_args!("got {n_space} space axes, expected 2-3"),
@@ -343,5 +362,42 @@ mod tests {
         let err = strict.validate(ax).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
         assert!(err.to_string().contains("space unit"), "{err}");
+    }
+
+    #[test]
+    fn array_coordinate_systems() {
+        let cs2: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"arr2","axes":[{"name":"j","type":"array"},{"name":"i","type":"array"}]}"#,
+        )
+        .unwrap();
+        cs2.validate().unwrap();
+
+        let cs5: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"arr5","axes":[
+                {"name":"d0","type":"array"},
+                {"name":"d1","type":"array"},
+                {"name":"d2","type":"array"},
+                {"name":"d3","type":"array"},
+                {"name":"d4","type":"array"}
+            ]}"#,
+        )
+        .unwrap();
+        cs5.validate().unwrap();
+
+        let cs1: CoordinateSystem =
+            serde_json::from_str(r#"{"name":"arr1","axes":[{"name":"i","type":"array"}]}"#)
+                .unwrap();
+        assert!(cs1.validate().is_err());
+
+        let mixed: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"mixed","axes":[
+                {"name":"j","type":"array"},
+                {"name":"i","type":"array"},
+                {"name":"y","type":"space"},
+                {"name":"x","type":"space"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(mixed.validate().is_err());
     }
 }
