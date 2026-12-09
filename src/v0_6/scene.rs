@@ -40,23 +40,7 @@ impl Validate for Scene {
             }
             a.validate_iter(&self.coordinate_transformations)?;
             for (idx, ct) in self.coordinate_transformations.iter().enumerate() {
-                a.with_key(idx, |a2| {
-                    require_named_io(a2, ct)?;
-                    for (key, r) in [("input", &ct.input), ("output", &ct.output)] {
-                        // without a path, the name refers to a system in this scene
-                        if let (None, Some(name)) = (r.path.as_ref(), r.name.as_deref())
-                            && self.get_coordinate_system(name).is_none()
-                        {
-                            a2.with_keys(&[key.into(), "name".into()], |a3| {
-                                a3.diagnose(
-                                    Level::Error,
-                                    format_args!("unknown scene coordinate system '{name}'"),
-                                )
-                            })?;
-                        }
-                    }
-                    Ok(())
-                })?;
+                a.with_key(idx, |a2| require_named_io(a2, ct))?;
             }
             validate_local_transform_graph(
                 a,
@@ -66,5 +50,29 @@ impl Validate for Scene {
             Ok(())
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use validatrix::{Policy, Validator};
+
+    use super::*;
+
+    #[test]
+    fn no_duplicate_unknown_cs_diagnostics() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "a", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "coordinateTransformations": [
+                    {"type": "identity", "input": {"name": "a"}, "output": {"name": "missing"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let err = Validator::new(Policy::DEFAULT).validate(scene).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
     }
 }

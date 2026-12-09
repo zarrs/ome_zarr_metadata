@@ -1,6 +1,6 @@
 //! "well" metadata.
 //!
-//! <https://ngff.openmicroscopy.org/0.5/#well-md>.
+//! <https://ngff.openmicroscopy.org/specifications/0.6/#well-md>.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -42,7 +42,9 @@ impl Validate for Well {
 pub struct WellImage {
     /// A string specifying the path to the field of view.
     ///
-    /// The path MUST contain only alphanumeric characters, MUST be case-sensitive, and MUST NOT be a duplicate of any other path in the images list.
+    /// The path MUST only use ASCII characters in `a-z`, `A-Z`, `0-9`, `-`, `_`, `.`.
+    /// It MUST NOT be empty, consist only of periods, or start with `__`.
+    /// It MUST be case-sensitive and MUST NOT be a duplicate of any other path in the images list.
     pub path: PathBuf,
     /// An integer identifying the acquisition (optional).
     ///
@@ -60,15 +62,15 @@ impl Validate for WellImage {
         if s.is_empty() {
             accum.diagnose_at("path", Level::Error, "path is empty")?;
         }
-        if s == "." || s == ".." {
-            accum.diagnose_at("path", Level::Error, "path cannot be '.' or '..'")?;
+        if !s.is_empty() && s.bytes().all(|b| b == b'.') {
+            accum.diagnose_at("path", Level::Error, "path cannot consist only of '.'")?;
             return Ok(());
         }
         if s.starts_with("__") {
             accum.diagnose_at("path", Level::Error, "path cannot start with '__'")?;
         }
         for c in s.chars() {
-            if !c.is_alphanumeric() && c != '-' && c != '_' && c != '.' {
+            if !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.' {
                 accum.diagnose_at(
                     "path",
                     Level::Error,
@@ -122,5 +124,25 @@ mod tests {
         ));
         let ome_metadata: OmeZarrGroupMetadata = serde_json::from_str(json).unwrap();
         let _well: Well = ome_metadata.attributes.ome.well.unwrap();
+    }
+
+    #[test]
+    fn well_image_path_validation() {
+        let valid = WellImage {
+            path: PathBuf::from("0_a-b.image"),
+            acquisition: None,
+        };
+        valid.validate().unwrap();
+
+        for invalid in ["", ".", "..", "...", "....", "__reserved", "café", "a/b"] {
+            let img = WellImage {
+                path: PathBuf::from(invalid),
+                acquisition: None,
+            };
+            assert!(
+                img.validate().is_err(),
+                "expected '{invalid}' to be invalid"
+            );
+        }
     }
 }

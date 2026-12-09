@@ -50,10 +50,21 @@ impl Validate for OmeFields {
 
         if let Some(i) = self.image_label.as_ref() {
             accum.validate_member_at("image-label", i)?;
+            if self.multiscales.is_none() {
+                accum.diagnose_at(
+                    "multiscales",
+                    Level::Error,
+                    "image-label is present but multiscales is missing",
+                )?;
+            }
         }
 
         if let Some(p) = self.plate.as_ref() {
             accum.validate_member_at("plate", p)?;
+        }
+
+        if let Some(w) = self.well.as_ref() {
+            accum.validate_member_at("well", w)?;
         }
 
         if let Some(s) = self.scene.as_ref() {
@@ -129,5 +140,28 @@ impl From<prev::OmeZarrGroupMetadata> for OmeZarrGroupMetadata {
         Self {
             attributes: value.attributes.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_well() {
+        let attrs: OmeZarrGroupAttributes = serde_json::from_str(
+            r#"{"ome":{"version":"0.9.dev2","well":{"images":[{"path":".."}]}}}"#,
+        )
+        .unwrap();
+        assert!(attrs.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_image_label_without_multiscales() {
+        let attrs: OmeZarrGroupAttributes = serde_json::from_str(
+            r#"{"ome":{"version":"0.9.dev2","image-label":{"colors":[{"label-value":0,"rgba":[0,0,0,0]}]}}}"#,
+        )
+        .unwrap();
+        assert!(attrs.validate().is_err());
     }
 }

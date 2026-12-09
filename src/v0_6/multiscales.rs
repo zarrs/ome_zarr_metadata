@@ -47,7 +47,8 @@ impl MultiscaleImage {
 
     /// The intrinsic coordinate system, i.e. the output of the first dataset's transformation.
     pub fn intrinsic_coordinate_system(&self) -> Option<&CoordinateSystem> {
-        self.coordinate_systems.first()
+        let name = self.datasets.first()?.output_name()?;
+        self.get_coordinate_system(name)
     }
 }
 
@@ -85,9 +86,7 @@ impl Validate for MultiscaleImage {
             Ok(())
         })?;
 
-        let intrinsic = self
-            .intrinsic_coordinate_system()
-            .map(|cs| cs.name.as_str());
+        let intrinsic = self.datasets.first().and_then(|ds| ds.output_name());
         let intrinsic_ndim = self.maybe_ndim();
 
         accum.with_key("datasets", |a| {
@@ -337,5 +336,125 @@ impl TryFrom<crate::v0_5::MultiscaleImage> for MultiscaleImage {
             r#type: value.r#type,
             metadata: value.metadata,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::v0_6::OmeZarrGroupMetadata;
+
+    use super::*;
+
+    #[test]
+    fn intrinsic_not_first_coordinate_system() {
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/ome-zarr/specifications/0.6/examples/multiscales_strict/multiscales_transformations.json"
+        ));
+        let meta: OmeZarrGroupMetadata = serde_json::from_str(json).unwrap();
+        meta.validate().unwrap();
+        let ms = &meta.attributes.ome.multiscales.as_ref().unwrap()[0];
+        assert_eq!(
+            ms.intrinsic_coordinate_system().map(|cs| cs.name.as_str()),
+            Some("intrinsic")
+        );
+    }
+
+    #[test]
+    fn subspace_permute_example() {
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/ome-zarr/specifications/0.6/examples/subspace/subspacePermute.json"
+        ));
+        let meta: OmeZarrGroupMetadata = serde_json::from_str(json).unwrap();
+        meta.validate().unwrap();
+        let ms = &meta.attributes.ome.multiscales.as_ref().unwrap()[0];
+        assert_eq!(
+            ms.intrinsic_coordinate_system().map(|cs| cs.name.as_str()),
+            Some("array_coordinates")
+        );
+    }
+
+    #[test]
+    fn unknown_intrinsic_coordinate_system() {
+        let json = r#"{
+            "coordinateSystems": [
+                {
+                    "name": "physical",
+                    "axes": [
+                        {"name": "y", "type": "space"},
+                        {"name": "x", "type": "space"}
+                    ]
+                }
+            ],
+            "datasets": [
+                {
+                    "path": "s0",
+                    "coordinateTransformations": [
+                        {
+                            "type": "scale",
+                            "scale": [1, 1],
+                            "input": {"path": "s0"},
+                            "output": {"name": "missing"}
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let ms: MultiscaleImage = serde_json::from_str(json).unwrap();
+        let err = ms.validate().unwrap_err().to_string();
+        assert!(err.contains("unknown coordinate system 'missing'"), "{err}");
+    }
+
+    #[test]
+    fn mismatched_dataset_outputs() {
+        let json = r#"{
+            "coordinateSystems": [
+                {
+                    "name": "physical",
+                    "axes": [
+                        {"name": "y", "type": "space"},
+                        {"name": "x", "type": "space"}
+                    ]
+                },
+                {
+                    "name": "intrinsic",
+                    "axes": [
+                        {"name": "y", "type": "space"},
+                        {"name": "x", "type": "space"}
+                    ]
+                }
+            ],
+            "datasets": [
+                {
+                    "path": "s0",
+                    "coordinateTransformations": [
+                        {
+                            "type": "scale",
+                            "scale": [1, 1],
+                            "input": {"path": "s0"},
+                            "output": {"name": "intrinsic"}
+                        }
+                    ]
+                },
+                {
+                    "path": "s1",
+                    "coordinateTransformations": [
+                        {
+                            "type": "scale",
+                            "scale": [2, 2],
+                            "input": {"path": "s1"},
+                            "output": {"name": "physical"}
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let ms: MultiscaleImage = serde_json::from_str(json).unwrap();
+        let err = ms.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("output coordinate system differs from other datasets"),
+            "{err}"
+        );
     }
 }

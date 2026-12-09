@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize, ser::SerializeSeq};
 use std::ops::{Index, IndexMut};
+use validatrix::{Accumulator, DiagnosticError, Validate};
+
+use crate::util::ValidNum;
 
 /// Lexicographic ("C") order 2D array representation.
 #[derive(Debug, Clone)]
@@ -34,7 +37,7 @@ impl<'de> Deserialize<'de> for Matrix {
 
 impl Matrix {
     pub fn new(values: Vec<f64>, rows: usize, cols: usize) -> crate::Result<Self> {
-        if values.len() != rows * cols {
+        if rows.checked_mul(cols) != Some(values.len()) {
             return Err(crate::Error::InvalidMatrix {
                 numel: values.len(),
                 rows,
@@ -71,6 +74,13 @@ impl Matrix {
             });
         };
         let cols = first.len();
+        if cols == 0 {
+            return Err(crate::Error::InvalidMatrix {
+                numel: 0,
+                rows,
+                cols: 0,
+            });
+        }
         let mut vals = Vec::with_capacity(rows * cols);
         vals.extend_from_slice(first);
         for row in viter {
@@ -91,11 +101,14 @@ impl Matrix {
     }
 
     pub fn get(&self, row: usize, col: usize) -> Option<&f64> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
         self.values.get(row * self.cols + col)
     }
 
     pub fn iter_rows(&self) -> impl Iterator<Item = &[f64]> {
-        self.values.chunks(self.cols)
+        (0..self.rows).map(|r| &self.values[r * self.cols..(r + 1) * self.cols])
     }
 
     /// Whether the matrix is square.
@@ -148,7 +161,7 @@ impl Matrix {
     /// Whether the matrix is orthogonal, i.e. square with orthonormal rows and columns
     /// (`M * M^T = I`), to within an absolute tolerance on each element.
     pub fn is_orthogonal(&self, tolerance: f64) -> bool {
-        if !self.is_square() {
+        if !self.is_square() || !tolerance.is_finite() || tolerance < 0.0 {
             return false;
         }
         let n = self.rows;
@@ -157,7 +170,7 @@ impl Matrix {
             for j in i..n {
                 let dot: f64 = (0..n).map(|k| self[(i, k)] * self[(j, k)]).sum();
                 let expected = if i == j { 1.0 } else { 0.0 };
-                if (dot - expected).abs() > tolerance {
+                if !dot.is_finite() || (dot - expected).abs() > tolerance {
                     return false;
                 }
             }
@@ -176,8 +189,26 @@ impl Index<(usize, usize)> for Matrix {
 
 impl IndexMut<(usize, usize)> for Matrix {
     fn index_mut(&mut self, index: (usize, usize)) -> &mut Self::Output {
+        assert!(
+            index.0 < self.rows && index.1 < self.cols,
+            "Index out of bounds"
+        );
         let idx = index.0 * self.cols + index.1;
         &mut self.values[idx]
+    }
+}
+
+impl Validate for Matrix {
+    fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
+        for (r, row) in self.iter_rows().enumerate() {
+            accum.with_key(r, |a| {
+                for (c, &val) in row.iter().enumerate() {
+                    a.validate_member_at(c, &ValidNum(val))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -251,5 +282,39 @@ mod tests {
     fn not_orthogonal_non_square() {
         let m = Matrix::new(vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0], 2, 3).unwrap();
         assert!(!m.is_orthogonal(1e-10));
+    }
+
+    #[test]
+    fn not_orthogonal_nan() {
+        let m = Matrix::new(vec![f64::NAN, 0.0, 0.0, 1.0], 2, 2).unwrap();
+        assert!(!m.is_orthogonal(1e-10));
+    }
+
+    #[test]
+    fn reject_zero_col_deser() {
+        assert!(serde_json::from_str::<Matrix>("[[]]").is_err());
+        assert!(serde_json::from_str::<Matrix>("[[], []]").is_err());
+    }
+
+    #[test]
+    fn iter_rows_zero_cols_no_panic() {
+        let m = Matrix::new(vec![], 2, 0).unwrap();
+        let rows: Vec<&[f64]> = m.iter_rows().collect();
+        assert_eq!(rows, vec![&[] as &[f64]; 2]);
+    }
+
+    #[test]
+    fn get_bounds_checked() {
+        let m = Matrix::new(vec![1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        assert_eq!(m.get(0, 2), None);
+        assert_eq!(m.get(2, 0), None);
+        assert_eq!(m.get(1, 1), Some(&4.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "Index out of bounds")]
+    fn index_mut_col_oob_panics() {
+        let mut m = Matrix::new(vec![1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        m[(0, 2)] = 9.0;
     }
 }

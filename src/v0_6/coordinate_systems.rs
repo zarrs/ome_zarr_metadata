@@ -147,15 +147,7 @@ impl Validate for CoordinateSystem {
         if self.name.is_empty() {
             accum.diagnose_at("name", Level::Error, "empty coordinate system name")?;
         }
-        accum.with_key("axes", |a| {
-            valid_axes(a, &self.axes)?;
-
-            if self.axes.is_empty() {
-                a.diagnose(Level::Error, "no axes")?;
-            }
-            a.validate_iter(&self.axes)?;
-            Ok(())
-        })?;
+        accum.with_key("axes", |a| valid_axes(a, &self.axes))?;
         Ok(())
     }
 }
@@ -261,4 +253,21 @@ pub(crate) fn find_system<'a>(
     name: &str,
 ) -> Option<&'a CoordinateSystem> {
     systems.iter().find(|cs| cs.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use validatrix::{Policy, Validator};
+
+    use super::*;
+
+    #[test]
+    fn no_duplicate_axis_diagnostics() {
+        let cs: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"a","axes":[{"name":"","type":"space"},{"name":"x","type":"space"}]}"#,
+        )
+        .unwrap();
+        let err = Validator::new(Policy::DEFAULT).validate(cs).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
+    }
 }
