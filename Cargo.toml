@@ -1,6 +1,6 @@
 [package]
 name = "ome_zarr_metadata"
-version = "0.3.1"
+version = "0.4.0-dev"
 authors = [
     "Lachlan Deakin <ljdgit@gmail.com>",
     "Chris Barnes <chris.barnes@gerbi-gmb.de>",
