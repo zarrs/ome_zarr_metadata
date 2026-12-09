@@ -255,12 +255,7 @@ impl Validate for MultiscaleImageDataset {
                         a3.diagnose(Level::Error, "missing")
                     })?;
                 }
-                if !is_valid_dataset_transform(&ct.transform) {
-                    a2.diagnose(
-                        Level::Error,
-                        "must be identity, scale, or a sequence of a scale then a translation",
-                    )?;
-                }
+                validate_dataset_transform(a2, &ct.transform)?;
                 Ok(())
             })?;
             Ok(())
@@ -269,14 +264,39 @@ impl Validate for MultiscaleImageDataset {
     }
 }
 
-fn is_valid_dataset_transform(t: &Transform) -> bool {
+// Negative scales are permitted in general (the prose is normative over the
+// 0.6 JSON schema's `"exclusiveMinimum": 0`), but discouraged in multiscale
+// dataset transforms; see https://github.com/ome/ngff/issues/637.
+fn warn_negative_scale(accum: &mut Accumulator, scale: &[f64]) -> Result<(), DiagnosticError> {
+    for (i, &v) in scale.iter().enumerate() {
+        if v.is_finite() && v < 0.0 {
+            accum.diagnose_at(i, Level::Warning, "dataset scale factor should be positive")?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_dataset_transform(
+    accum: &mut Accumulator,
+    t: &Transform,
+) -> Result<(), DiagnosticError> {
     match t {
-        Transform::Identity(_) | Transform::Scale(_) => true,
-        Transform::Sequence(s) => matches!(
-            s.transformations.as_slice(),
-            [Transform::Scale(_), Transform::Translation(_)]
+        Transform::Identity(_) => Ok(()),
+        Transform::Scale(s) => accum.with_key("scale", |a| warn_negative_scale(a, &s.scale)),
+        Transform::Sequence(seq) => match seq.transformations.as_slice() {
+            [Transform::Scale(s), Transform::Translation(_)] => accum
+                .with_keys(&["transformations".into(), 0.into(), "scale".into()], |a| {
+                    warn_negative_scale(a, &s.scale)
+                }),
+            _ => accum.diagnose(
+                Level::Error,
+                "must be identity, scale, or a sequence of a scale then a translation",
+            ),
+        },
+        _ => accum.diagnose(
+            Level::Error,
+            "must be identity, scale, or a sequence of a scale then a translation",
         ),
-        _ => false,
     }
 }
 
@@ -456,5 +476,53 @@ mod tests {
             err.contains("output coordinate system differs from other datasets"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn dataset_negative_scale_warns() {
+        use validatrix::{Policy, Validator};
+
+        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+
+        let scale_ds: MultiscaleImageDataset = serde_json::from_str(
+            r#"{
+                "path": "s0",
+                "coordinateTransformations": [
+                    {
+                        "type": "scale",
+                        "scale": [-1.0, 2.0],
+                        "input": {"path": "s0"},
+                        "output": {"name": "intrinsic"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        scale_ds.validate().unwrap();
+        let err = strict.validate(scale_ds).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
+        assert!(err.to_string().contains("positive"), "{err}");
+
+        let seq_ds: MultiscaleImageDataset = serde_json::from_str(
+            r#"{
+                "path": "s1",
+                "coordinateTransformations": [
+                    {
+                        "type": "sequence",
+                        "input": {"path": "s1"},
+                        "output": {"name": "intrinsic"},
+                        "transformations": [
+                            {"type": "scale", "scale": [1.0, -2.0]},
+                            {"type": "translation", "translation": [0.0, 0.5]}
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        seq_ds.validate().unwrap();
+        let err = strict.validate(seq_ds).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
+        assert!(err.to_string().contains("positive"), "{err}");
     }
 }
