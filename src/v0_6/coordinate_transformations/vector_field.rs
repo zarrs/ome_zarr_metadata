@@ -72,13 +72,7 @@ macro_rules! field_transform_newtype {
         impl Validate for $name {
             fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
                 self.0.validate_inner(accum)?;
-Ok(())
-}
-        }
-
-        impl TransformType for $name {
-            fn input_ndim(&self) -> Option<usize> {
-                None
+                Ok(())
             }
         }
     };
@@ -92,3 +86,19 @@ field_transform_newtype!(
     /// `displacements` transformation: a displacement field stored in a zarr array.
     Displacements
 );
+
+impl TransformType for Coordinates {
+    fn input_ndim(&self) -> Option<usize> {
+        None
+    }
+}
+
+impl TransformType for Displacements {
+    fn input_ndim(&self) -> Option<usize> {
+        None
+    }
+
+    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
+        Some(input == output)
+    }
+}
