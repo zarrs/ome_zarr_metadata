@@ -33,12 +33,9 @@ pub enum AxisType {
 }
 
 impl AxisType {
-    /// Whether this axis type is discrete.
+    /// Whether this axis type is inherently discrete.
     pub fn must_be_discrete(&self) -> bool {
-        matches!(
-            self,
-            Self::Array | Self::Channel | Self::Coordinate | Self::Displacement
-        )
+        matches!(self, Self::Array)
     }
 }
 
@@ -78,7 +75,8 @@ pub struct Axis {
 impl Axis {
     /// Whether this axis is discrete: either explicitly, or because it is an `array` axis.
     pub fn is_discrete(&self) -> bool {
-        matches!(self.r#type, Some(AxisType::Array)) || self.discrete.unwrap_or(false)
+        self.r#type.as_ref().is_some_and(AxisType::must_be_discrete)
+            || self.discrete.unwrap_or(false)
     }
 }
 
@@ -87,26 +85,52 @@ impl Validate for Axis {
         if self.name.is_empty() {
             accum.diagnose_at("name", Level::Error, "empty axis name")?;
         }
-        if self.discrete == Some(false)
-            && self.r#type.as_ref().is_some_and(|t| t.must_be_discrete())
-        {
-            accum.diagnose_at("discrete", Level::Error, "array axes are discrete")?;
+        if self.discrete == Some(false) {
+            match self.r#type {
+                Some(AxisType::Array) => {
+                    accum.diagnose_at("discrete", Level::Error, "array axes are discrete")?;
+                }
+                Some(AxisType::Channel) => {
+                    accum.diagnose_at(
+                        "discrete",
+                        Level::Warning,
+                        "channel axes are usually discrete",
+                    )?;
+                }
+                Some(AxisType::Coordinate) => {
+                    accum.diagnose_at(
+                        "discrete",
+                        Level::Warning,
+                        "coordinate axes are usually discrete",
+                    )?;
+                }
+                Some(AxisType::Displacement) => {
+                    accum.diagnose_at(
+                        "discrete",
+                        Level::Warning,
+                        "displacement axes are usually discrete",
+                    )?;
+                }
+                _ => (),
+            }
         }
         let (Some(t), Some(u)) = (&self.r#type, &self.unit) else {
             return Ok(());
         };
         match u {
             AxisUnit::Space(u) if t != &AxisType::Space => {
-                log::warn!(
-                    "got space unit {u:?} for {t:?} axis with name '{}'",
-                    self.name
-                );
+                accum.diagnose_at(
+                    "unit",
+                    Level::Warning,
+                    format_args!("got space unit {u:?} for {t:?} axis"),
+                )?;
             }
             AxisUnit::Time(u) if t != &AxisType::Time => {
-                log::warn!(
-                    "got time unit {u:?} for {t:?} axis with name '{}'",
-                    self.name
-                );
+                accum.diagnose_at(
+                    "unit",
+                    Level::Warning,
+                    format_args!("got time unit {u:?} for {t:?} axis"),
+                )?;
             }
             _ => (),
         }
@@ -269,5 +293,55 @@ mod tests {
         .unwrap();
         let err = Validator::new(Policy::DEFAULT).validate(cs).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
+    }
+
+    #[test]
+    fn array_axis_discrete_false_errors() {
+        let ax = Axis {
+            name: "i".into(),
+            r#type: Some(AxisType::Array),
+            discrete: Some(false),
+            unit: None,
+            long_name: None,
+        };
+        assert!(ax.is_discrete());
+        assert!(ax.validate().is_err());
+    }
+
+    #[test]
+    fn channel_axis_discrete_false_warns() {
+        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+        let ax = Axis {
+            name: "c".into(),
+            r#type: Some(AxisType::Channel),
+            discrete: Some(false),
+            unit: None,
+            long_name: None,
+        };
+        assert!(!ax.is_discrete());
+        ax.validate().unwrap();
+        let err = strict.validate(ax).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
+        assert!(
+            err.to_string()
+                .contains("channel axes are usually discrete"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn axis_unit_mismatch_warns() {
+        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+        let ax = Axis {
+            name: "t".into(),
+            r#type: Some(AxisType::Time),
+            discrete: None,
+            unit: Some(AxisUnit::Space(AxisUnitSpace::Meter)),
+            long_name: None,
+        };
+        ax.validate().unwrap();
+        let err = strict.validate(ax).unwrap_err();
+        assert_eq!(err.len(), 1, "{err}");
+        assert!(err.to_string().contains("space unit"), "{err}");
     }
 }
