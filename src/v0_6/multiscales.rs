@@ -14,7 +14,7 @@ pub use crate::v0_5::MultiscaleImageMetadata;
 
 use super::coordinate_systems::{find_system, validate_coordinate_systems};
 use super::coordinate_transformations::{convert_prev_transforms, require_named_io};
-use super::{CoordinateSystem, CoordinateSystemRef, CoordinateTransform, Transform};
+use super::{CoordinateSystem, CoordinateSystemRef, CoordinateTransform, SubTransform, Transform};
 
 /// `multiscales` element metadata. Describes a multiscale image.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -295,10 +295,18 @@ fn validate_dataset_transform(
         Transform::Identity(_) => Ok(()),
         Transform::Scale(s) => accum.with_key("scale", |a| warn_negative_scale(a, &s.scale)),
         Transform::Sequence(seq) => match seq.transformations.as_slice() {
-            [Transform::Scale(s), Transform::Translation(_)] => accum
-                .with_keys(&["transformations".into(), 0.into(), "scale".into()], |a| {
-                    warn_negative_scale(a, &s.scale)
-                }),
+            [
+                SubTransform {
+                    transform: Transform::Scale(s),
+                    ..
+                },
+                SubTransform {
+                    transform: Transform::Translation(_),
+                    ..
+                },
+            ] => accum.with_keys(&["transformations".into(), 0.into(), "scale".into()], |a| {
+                warn_negative_scale(a, &s.scale)
+            }),
             _ => accum.diagnose(
                 Level::Error,
                 "must be identity, scale, or a sequence of a scale then a translation",

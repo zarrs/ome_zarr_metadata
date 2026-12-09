@@ -18,7 +18,7 @@ pub use self::core::{Identity, Scale, Translation};
 pub use dimension::{MapAxis, ProjectAxis};
 pub use matrix::{Affine, Rotation};
 pub use vector_field::{Coordinates, Displacements, Interpolation};
-pub use wrapper::{Bijection, ByDimension, Sequence};
+pub use wrapper::{Bijection, ByDimension, ByDimensionItem, Sequence};
 
 /// Reference to a coordinate system, used for the `input` and `output` of a transformation.
 ///
@@ -180,8 +180,124 @@ impl Validate for CoordinateTransform {
         accum.validate_member_at("input", &self.input)?;
         accum.validate_member_at("output", &self.output)?;
         self.transform.validate_inner(accum)?;
+        if let Transform::Bijection(b) = &self.transform {
+            validate_bijection_io(accum, Some(&self.input), Some(&self.output), b)?;
+        }
         Ok(())
     }
+}
+
+/// A coordinate transformation nested inside a wrapper transformation.
+///
+/// Unlike top-level [`CoordinateTransform`], `input` and `output` are optional.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SubTransform {
+    /// Optional name of the transformation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional input coordinate system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<CoordinateSystemRef>,
+    /// Optional output coordinate system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<CoordinateSystemRef>,
+    /// Type-specific parameters.
+    #[serde(flatten)]
+    pub transform: Transform,
+}
+
+impl SubTransform {
+    /// Create a new, unnamed nested transformation without explicit `input` or `output`.
+    pub fn new(transform: impl Into<Transform>) -> Self {
+        Self {
+            name: None,
+            input: None,
+            output: None,
+            transform: transform.into(),
+        }
+    }
+}
+
+impl<T: Into<Transform>> From<T> for SubTransform {
+    fn from(value: T) -> Self {
+        Self::new(value)
+    }
+}
+
+impl std::ops::Deref for SubTransform {
+    type Target = Transform;
+
+    fn deref(&self) -> &Self::Target {
+        &self.transform
+    }
+}
+
+impl std::ops::DerefMut for SubTransform {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.transform
+    }
+}
+
+impl Validate for SubTransform {
+    fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
+        if let Some(input) = self.input.as_ref() {
+            accum.validate_member_at("input", input)?;
+        }
+        if let Some(output) = self.output.as_ref() {
+            accum.validate_member_at("output", output)?;
+        }
+        self.transform.validate_inner(accum)?;
+        if let Transform::Bijection(b) = &self.transform {
+            validate_bijection_io(accum, self.input.as_ref(), self.output.as_ref(), b)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_bijection_io(
+    accum: &mut Accumulator,
+    parent_input: Option<&CoordinateSystemRef>,
+    parent_output: Option<&CoordinateSystemRef>,
+    bijection: &Bijection,
+) -> Result<(), DiagnosticError> {
+    if let (Some(expected), Some(actual)) = (parent_input, bijection.forward.input.as_ref())
+        && actual != expected
+    {
+        accum.with_keys(&["forward".into(), "input".into()], |a| {
+            a.diagnose(Level::Error, "forward input does not match bijection input")
+        })?;
+    }
+    if let (Some(expected), Some(actual)) = (parent_output, bijection.forward.output.as_ref())
+        && actual != expected
+    {
+        accum.with_keys(&["forward".into(), "output".into()], |a| {
+            a.diagnose(
+                Level::Error,
+                "forward output does not match bijection output",
+            )
+        })?;
+    }
+    if let (Some(expected), Some(actual)) = (parent_output, bijection.inverse.input.as_ref())
+        && actual != expected
+    {
+        accum.with_keys(&["inverse".into(), "input".into()], |a| {
+            a.diagnose(
+                Level::Error,
+                "inverse input does not match bijection output",
+            )
+        })?;
+    }
+    if let (Some(expected), Some(actual)) = (parent_input, bijection.inverse.output.as_ref())
+        && actual != expected
+    {
+        accum.with_keys(&["inverse".into(), "output".into()], |a| {
+            a.diagnose(
+                Level::Error,
+                "inverse output does not match bijection input",
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Validate that a transformation's `input` and `output` both have `name`s.
@@ -499,10 +615,10 @@ impl FromIterator<Transform> for Transform {
             }
         }
         match out.len() {
-            0 => Identity.into(),
+            0 => Identity {}.into(),
             1 => out.pop().unwrap(),
             _ => Transform::Sequence(Sequence {
-                transformations: out,
+                transformations: out.into_iter().map(SubTransform::from).collect(),
             }),
         }
     }
@@ -517,10 +633,10 @@ pub(crate) fn convert_prev_transforms(
         out.push(ct.try_into()?);
     }
     Ok(match out.len() {
-        0 => Identity.into(),
+        0 => Identity {}.into(),
         1 => out.pop().unwrap(),
         _ => Transform::Sequence(Sequence {
-            transformations: out,
+            transformations: out.into_iter().map(SubTransform::from).collect(),
         }),
     })
 }
@@ -599,5 +715,70 @@ mod tests {
         )
         .unwrap();
         connected_via_external.validate().unwrap();
+    }
+
+    #[test]
+    fn nested_identity_with_name_roundtrips() {
+        let s = r#"{"type":"sequence","transformations":[{"type":"identity","name":"step0"}]}"#;
+        let t: Transform = serde_json::from_str(s).unwrap();
+        t.validate().unwrap();
+        let Transform::Sequence(seq) = &t else {
+            panic!("expected sequence");
+        };
+        assert_eq!(seq.transformations[0].name.as_deref(), Some("step0"));
+        let roundtripped: Transform =
+            serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        let Transform::Sequence(seq2) = roundtripped else {
+            panic!("expected sequence");
+        };
+        assert_eq!(seq2.transformations[0].name.as_deref(), Some("step0"));
+    }
+
+    #[test]
+    fn scene_registration_preserves_nested_names() {
+        use crate::v0_6::OmeZarrGroupMetadata;
+
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/ome-zarr/specifications/0.6/examples/scene/scene_registration.json"
+        ));
+        let meta: OmeZarrGroupMetadata = serde_json::from_str(json).unwrap();
+        meta.validate().unwrap();
+        let serialized = serde_json::to_string(&meta).unwrap();
+        assert!(serialized.contains("JRC2018F to FCWB"));
+        assert!(serialized.contains("FCWB to JRC2018F"));
+    }
+
+    #[test]
+    fn bijection_verbose_and_mismatched_io() {
+        let json = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/ome-zarr/specifications/0.6/examples/transformations/bijection_verbose.json"
+        ));
+        let ct: CoordinateTransform = serde_json::from_str(json).unwrap();
+        ct.validate().unwrap();
+        let Transform::Bijection(b) = &ct.transform else {
+            panic!("expected bijection");
+        };
+        assert_eq!(
+            b.forward.input.as_ref(),
+            Some(&CoordinateSystemRef::from_name("src"))
+        );
+        assert_eq!(
+            b.inverse.input.as_ref(),
+            Some(&CoordinateSystemRef::from_name("tgt"))
+        );
+
+        let bad: CoordinateTransform = serde_json::from_str(
+            r#"{
+                "type": "bijection",
+                "input": {"name": "src"},
+                "output": {"name": "tgt"},
+                "forward": {"type": "identity", "input": {"name": "wrong"}, "output": {"name": "tgt"}},
+                "inverse": {"type": "identity", "input": {"name": "tgt"}, "output": {"name": "src"}}
+            }"#,
+        )
+        .unwrap();
+        assert!(bad.validate().is_err());
     }
 }
