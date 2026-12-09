@@ -94,6 +94,9 @@ impl TransformType for ProjectAxis {
     }
 
     fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
+        if self.dropped_inputs.len() > input || self.created_outputs.len() > output {
+            return Some(false);
+        }
         if let Some(di) = self.dropped_inputs.iter().max()
             && *di >= input
         {
@@ -104,6 +107,35 @@ impl TransformType for ProjectAxis {
         {
             return Some(false);
         }
-        Some(true)
+        Some(input + self.created_outputs.len() == output + self.dropped_inputs.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_axis_ndim_arithmetic() {
+        let create = ProjectAxis {
+            dropped_inputs: vec![],
+            created_outputs: vec![0],
+        };
+        assert_eq!(create.check_ndim(2, 3), Some(true));
+        assert_eq!(create.check_ndim(3, 3), Some(false));
+
+        let drop = ProjectAxis {
+            dropped_inputs: vec![0, 1],
+            created_outputs: vec![],
+        };
+        assert_eq!(drop.check_ndim(3, 1), Some(true));
+        assert_eq!(drop.check_ndim(3, 2), Some(false));
+
+        let both = ProjectAxis {
+            dropped_inputs: vec![0],
+            created_outputs: vec![0],
+        };
+        assert_eq!(both.check_ndim(3, 3), Some(true));
+        assert_eq!(both.check_ndim(3, 2), Some(false));
     }
 }
