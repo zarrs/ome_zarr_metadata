@@ -29,8 +29,8 @@ pub struct MultiscaleImage {
     /// The arrays storing the individual resolution levels.
     pub datasets: Vec<MultiscaleImageDataset>,
     /// Additional transformations between the intrinsic coordinate system and others (optional).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coordinate_transformations: Vec<CoordinateTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinate_transformations: Option<Vec<CoordinateTransform>>,
     /// The type of downscaling method used to generate the multiscale image pyramid (optional).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
@@ -134,8 +134,15 @@ impl Validate for MultiscaleImage {
             Ok(())
         })?;
 
-        let cts = &self.coordinate_transformations;
+        let cts = self.coordinate_transformations.as_deref().unwrap_or(&[]);
         accum.with_key("coordinateTransformations", |a| {
+            if self
+                .coordinate_transformations
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+            {
+                a.diagnose(Level::Error, "empty")?;
+            }
             a.validate_iter(cts)?;
             for (idx, ct) in cts.iter().enumerate() {
                 a.with_key(idx, |a2| {
@@ -250,9 +257,19 @@ impl Validate for MultiscaleImageDataset {
                         })?,
                     _ => (),
                 }
+                if ct.input.name.is_some() {
+                    a2.with_keys(&["input".into(), "name".into()], |a3| {
+                        a3.diagnose(Level::Error, "must be omitted")
+                    })?;
+                }
                 if ct.output.name.is_none() {
                     a2.with_keys(&["output".into(), "name".into()], |a3| {
                         a3.diagnose(Level::Error, "missing")
+                    })?;
+                }
+                if ct.output.path.is_some() {
+                    a2.with_keys(&["output".into(), "path".into()], |a3| {
+                        a3.diagnose(Level::Error, "must be omitted")
                     })?;
                 }
                 validate_dataset_transform(a2, &ct.transform)?;
@@ -343,9 +360,9 @@ impl TryFrom<crate::v0_5::MultiscaleImage> for MultiscaleImage {
                     CoordinateSystemRef::from_name(UPGRADE_TRANSFORMED_NAME),
                     convert_prev_transforms(cts)?,
                 );
-                vec![ct]
+                Some(vec![ct])
             }
-            _ => vec![],
+            _ => None,
         };
 
         Ok(Self {
@@ -524,5 +541,69 @@ mod tests {
         let err = strict.validate(seq_ds).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
         assert!(err.to_string().contains("positive"), "{err}");
+    }
+
+    #[test]
+    fn dataset_rejects_input_name_and_output_path() {
+        let ds: MultiscaleImageDataset = serde_json::from_str(
+            r#"{
+                "path": "s0",
+                "coordinateTransformations": [
+                    {
+                        "type": "scale",
+                        "scale": [1, 1],
+                        "input": {"path": "s0", "name": "bogus"},
+                        "output": {"name": "intrinsic", "path": "other"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(ds.validate().is_err());
+    }
+
+    #[test]
+    fn multiscales_rejects_empty_coordinate_transformations() {
+        let ms: MultiscaleImage = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "intrinsic", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "datasets": [
+                    {
+                        "path": "s0",
+                        "coordinateTransformations": [
+                            {"type": "scale", "scale": [1, 1], "input": {"path": "s0"}, "output": {"name": "intrinsic"}}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": []
+            }"#,
+        )
+        .unwrap();
+        assert!(ms.validate().is_err());
+    }
+
+    #[test]
+    fn multiscales_rejects_disconnected_coordinate_systems() {
+        let ms: MultiscaleImage = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "intrinsic", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]},
+                    {"name": "orphan", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "datasets": [
+                    {
+                        "path": "s0",
+                        "coordinateTransformations": [
+                            {"type": "scale", "scale": [1, 1], "input": {"path": "s0"}, "output": {"name": "intrinsic"}}
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let err = ms.validate().unwrap_err().to_string();
+        assert!(err.contains("not connected"), "{err}");
     }
 }
