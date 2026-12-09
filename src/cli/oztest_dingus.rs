@@ -37,9 +37,9 @@ impl FromStr for VersionSelection {
     }
 }
 
-/// Command-line arguments for the conformance CLI
+/// Command-line arguments for the oztest dingus CLI.
 #[derive(Debug, Parser)]
-#[command(author, version, about = "CLI for validating OME-Zarr metadata, compatible with ome_zarr_conformance.py.", long_about = None)]
+#[command(author, version, about = "CLI for validating OME-Zarr metadata, compatible with oztest.", long_about = None)]
 struct CliArgs {
     /// Optional OME-Zarr version constraint as a PEP440 specifier (e.g., '>=0.4,<0.5')
     #[arg(short = 'o', long = "ome-zarr-version")]

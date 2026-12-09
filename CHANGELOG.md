@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - BREAKING: bump MSRV to 1.88
+- BREAKING: use `f64` instead of `f32` for `v0_4`/`v0_5` `CoordinateTransformScale::List` and `CoordinateTransformTranslation::List`
 - BREAKING: more control over validation with validatrix v0.5
   - diagnostics of different severity
   - fail-fast mode
