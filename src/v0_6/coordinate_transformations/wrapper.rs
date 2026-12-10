@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 use super::dimension::unique_indices;
-use super::{Transform, TransformType};
+use super::{SubTransform, TransformType};
 
 /// `sequence` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Sequence {
     /// Transformations to apply in order.
-    pub transformations: Vec<Transform>,
+    pub transformations: Vec<SubTransform>,
 }
 
 impl Validate for Sequence {
@@ -53,9 +53,9 @@ impl TransformType for Sequence {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Bijection {
     /// Forward transformation.
-    pub forward: Box<Transform>,
+    pub forward: Box<SubTransform>,
     /// Inverse transformation.
-    pub inverse: Box<Transform>,
+    pub inverse: Box<SubTransform>,
 }
 
 fn opts_compatible(a: Option<usize>, b: Option<usize>) -> bool {
@@ -90,6 +90,20 @@ impl Validate for Bijection {
                     self.forward.input_ndim().unwrap_or_default()
                 ),
             )?;
+        }
+        if let (Some(fi), Some(io)) = (self.forward.input.as_ref(), self.inverse.output.as_ref())
+            && fi != io
+        {
+            accum.with_keys(&["inverse".into(), "output".into()], |a| {
+                a.diagnose(Level::Error, "inverse output does not match forward input")
+            })?;
+        }
+        if let (Some(fo), Some(ii)) = (self.forward.output.as_ref(), self.inverse.input.as_ref())
+            && fo != ii
+        {
+            accum.with_keys(&["inverse".into(), "input".into()], |a| {
+                a.diagnose(Level::Error, "inverse input does not match forward output")
+            })?;
         }
         Ok(())
     }
@@ -170,7 +184,7 @@ pub struct ByDimensionItem {
     /// Indices of the output axes this transformation produces.
     pub output_axes: Vec<usize>,
     /// Transformation to apply.
-    pub transformation: Transform,
+    pub transformation: SubTransform,
 }
 
 impl Validate for ByDimensionItem {

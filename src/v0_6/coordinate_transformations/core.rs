@@ -8,7 +8,7 @@ use crate::{util::ValidNum, v0_5 as prev};
 
 /// `identity` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Identity;
+pub struct Identity {}
 
 impl Validate for Identity {
     fn validate_inner(&self, _accum: &mut Accumulator) -> Result<(), DiagnosticError> {
