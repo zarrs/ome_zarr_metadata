@@ -35,7 +35,7 @@ impl Validate for Sequence {
                                 "input dimensionality {i} does not match previous output {d}"
                             ),
                         )?;
-                    } else if let Some(o) = t.propagate_forward(d) {
+                    } else if let Some(o) = t.infer_output_ndim(d) {
                         if t.check_ndim(d, o) == Some(false) {
                             a.diagnose_at(
                                 idx,
@@ -54,7 +54,7 @@ impl Validate for Sequence {
                             ),
                         )?;
                     }
-                    cur = t.propagate_forward(d);
+                    cur = t.infer_output_ndim(d);
                 } else {
                     cur = t.output_ndim();
                 }
@@ -70,7 +70,7 @@ impl TransformType for Sequence {
         let mut cur = None;
         for t in self.transformations.iter().rev() {
             cur = match cur {
-                Some(d) => t.propagate_backward(d),
+                Some(d) => t.infer_input_ndim(d),
                 None => t.input_ndim(),
             };
         }
@@ -81,7 +81,7 @@ impl TransformType for Sequence {
         let mut cur = None;
         for t in &self.transformations {
             cur = match cur {
-                Some(d) => t.propagate_forward(d),
+                Some(d) => t.infer_output_ndim(d),
                 None => t.output_ndim(),
             };
         }
@@ -97,7 +97,7 @@ impl TransformType for Sequence {
                 {
                     return Some(false);
                 }
-                let next = t.propagate_forward(d);
+                let next = t.infer_output_ndim(d);
                 if let Some(o) = next {
                     if t.check_ndim(d, o) == Some(false) {
                         return Some(false);
@@ -122,7 +122,7 @@ impl TransformType for Sequence {
                 {
                     return Some(false);
                 }
-                let prev = t.propagate_backward(d);
+                let prev = t.infer_input_ndim(d);
                 if let Some(i) = prev {
                     if t.check_ndim(i, d) == Some(false) {
                         return Some(false);

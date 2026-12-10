@@ -573,7 +573,7 @@ pub trait TransformType: Into<Transform> + Validate {
 
 impl Transform {
     /// Infer the output dimensionality given a known input dimensionality, if determinable.
-    pub(super) fn propagate_forward(&self, input: usize) -> Option<usize> {
+    pub(super) fn infer_output_ndim(&self, input: usize) -> Option<usize> {
         if let Some(o) = self.output_ndim() {
             return Some(o);
         }
@@ -589,7 +589,7 @@ impl Transform {
                 let mut cur = Some(input);
                 for t in &s.transformations {
                     cur = match cur {
-                        Some(d) => t.propagate_forward(d),
+                        Some(d) => t.infer_output_ndim(d),
                         None => t.output_ndim(),
                     };
                 }
@@ -600,7 +600,7 @@ impl Transform {
     }
 
     /// Infer the input dimensionality given a known output dimensionality, if determinable.
-    pub(super) fn propagate_backward(&self, output: usize) -> Option<usize> {
+    pub(super) fn infer_input_ndim(&self, output: usize) -> Option<usize> {
         if let Some(i) = self.input_ndim() {
             return Some(i);
         }
@@ -616,7 +616,7 @@ impl Transform {
                 let mut cur = Some(output);
                 for t in s.transformations.iter().rev() {
                     cur = match cur {
-                        Some(d) => t.propagate_backward(d),
+                        Some(d) => t.infer_input_ndim(d),
                         None => t.input_ndim(),
                     };
                 }
