@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
@@ -28,9 +29,9 @@ pub struct MultiscaleImage {
     pub coordinate_systems: Vec<CoordinateSystem>,
     /// The arrays storing the individual resolution levels.
     pub datasets: Vec<MultiscaleImageDataset>,
-    /// Additional transformations between the intrinsic coordinate system and others (optional).
+    /// Optional list of one or more transformations between the intrinsic coordinate system and others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinate_transformations: Option<Vec<CoordinateTransform>>,
+    pub coordinate_transformations: Option<NonEmpty<CoordinateTransform>>,
     /// The type of downscaling method used to generate the multiscale image pyramid (optional).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
@@ -134,22 +135,20 @@ impl Validate for MultiscaleImage {
             Ok(())
         })?;
 
-        let cts = self.coordinate_transformations.as_deref().unwrap_or(&[]);
+        let cts: Vec<_> = self
+            .coordinate_transformations
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
         accum.with_key("coordinateTransformations", |a| {
-            if self
-                .coordinate_transformations
-                .as_ref()
-                .is_some_and(Vec::is_empty)
-            {
-                a.diagnose(Level::Error, "empty")?;
-            }
-            a.validate_iter(cts)?;
+            a.validate_iter(&cts)?;
             for (idx, ct) in cts.iter().enumerate() {
                 a.with_key(idx, |a2| {
                     self.validate_additional_transform(a2, ct, intrinsic)
                 })?;
             }
-            super::validate_local_transform_graph(a, &self.coordinate_systems, cts)?;
+            super::validate_local_transform_graph(a, &self.coordinate_systems, &cts)?;
             Ok(())
         })?;
         Ok(())
@@ -360,7 +359,7 @@ impl TryFrom<crate::v0_5::MultiscaleImage> for MultiscaleImage {
                     CoordinateSystemRef::from_name(UPGRADE_TRANSFORMED_NAME),
                     convert_prev_transforms(cts)?,
                 );
-                Some(vec![ct])
+                Some(NonEmpty::new(ct))
             }
             _ => None,
         };
@@ -395,6 +394,8 @@ mod tests {
             ms.intrinsic_coordinate_system().map(|cs| cs.name.as_str()),
             Some("intrinsic")
         );
+        let serialized = serde_json::to_value(ms).unwrap();
+        assert!(serialized["coordinateTransformations"].is_array());
     }
 
     #[test]
@@ -564,7 +565,7 @@ mod tests {
 
     #[test]
     fn multiscales_rejects_empty_coordinate_transformations() {
-        let ms: MultiscaleImage = serde_json::from_str(
+        let err = serde_json::from_str::<MultiscaleImage>(
             r#"{
                 "coordinateSystems": [
                     {"name": "intrinsic", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
@@ -580,8 +581,8 @@ mod tests {
                 "coordinateTransformations": []
             }"#,
         )
-        .unwrap();
-        assert!(ms.validate().is_err());
+        .unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
     }
 
     #[test]
