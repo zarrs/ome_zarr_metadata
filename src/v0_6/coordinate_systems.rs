@@ -205,8 +205,7 @@ pub(crate) fn validate_multiscale_axes(
         )?;
     }
 
-    let mut done_time = false;
-    let mut done_channel_custom = false;
+    let mut seen_channel_custom = false;
     let mut n_space = 0;
     let mut n_array = 0;
 
@@ -224,37 +223,31 @@ pub(crate) fn validate_multiscale_axes(
                         format_args!("at least {n_space} space axes, should be max 3"),
                     )?;
                 }
-                done_time = true;
-                done_channel_custom = true;
             }
             Some(AxisType::Array) => {
                 if n_space > 0 {
                     accum.diagnose_at(idx, Level::Error, "cannot mix array and space axes")?;
                 }
                 n_array += 1;
-                done_time = true;
-                done_channel_custom = true;
             }
             Some(AxisType::Time) => {
-                if done_time || done_channel_custom || n_space > 0 || n_array > 0 {
+                if idx != 0 {
                     accum.diagnose_at(idx, Level::Error, "unexpected time axis")?;
                 }
-                done_time = true;
             }
             None
             | Some(AxisType::Channel)
             | Some(AxisType::Coordinate)
             | Some(AxisType::Displacement)
             | Some(AxisType::Custom(_)) => {
-                if done_channel_custom || n_space > 0 || n_array > 0 {
+                if seen_channel_custom || n_space > 0 || n_array > 0 {
                     accum.diagnose_at(
                         idx,
                         Level::Error,
                         "unexpected channel/custom/unknown axis",
                     )?;
                 }
-                done_channel_custom = true;
-                done_time = true;
+                seen_channel_custom = true;
             }
         }
     }

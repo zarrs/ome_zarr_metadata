@@ -366,25 +366,24 @@ fn validate_graph_connectedness<'a>(
             .or_default();
     }
 
-    for ct in transforms {
-        let mut register = |reference: &'a CoordinateSystemRef| {
-            let kind = reference.kind();
-            adj.entry(kind).or_insert_with(|| {
-                if let Some(path) = reference.path.as_deref() {
-                    by_path.entry(path).or_default().push(kind);
-                }
-                Vec::new()
-            });
-        };
-        register(&ct.input);
-        register(&ct.output);
-        context::visit_nested_references(&ct.transform, &mut register);
+    let mut new_neighbors = |kind| {
+        if let CoordinateSystemRefKind::Descendant { path, .. }
+        | CoordinateSystemRefKind::Array { path } = kind
+        {
+            by_path.entry(path).or_default().push(kind);
+        }
+        Vec::new()
+    };
 
+    for ct in transforms {
         let input = ct.input.kind();
+        adj.entry(input).or_insert_with(|| new_neighbors(input));
         let mut connect = |reference: &'a CoordinateSystemRef| {
             let kind = reference.kind();
+            adj.entry(kind)
+                .or_insert_with(|| new_neighbors(kind))
+                .push(input);
             adj.entry(input).or_default().push(kind);
-            adj.entry(kind).or_default().push(input);
         };
         connect(&ct.output);
         context::visit_nested_references(&ct.transform, &mut connect);

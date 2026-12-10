@@ -81,7 +81,7 @@ impl TransformDimensions {
         }))
     }
 
-    pub(super) fn is_possible(&self) -> bool {
+    pub(in crate::v0_6) fn is_possible(&self) -> bool {
         self.0.is_some()
     }
 
@@ -117,15 +117,15 @@ impl TransformDimensions {
         }))
     }
 
-    pub(super) fn same_rank(self, other: Self) -> Self {
-        let shared = self
-            .0
-            .zip(other.0)
-            .and_then(|(left, right)| intersect(&left.equal_ranks()?, &right.equal_ranks()?));
-        match shared {
-            Some(shared) => Self::linked(0, 0).restrict_input(shared),
-            None => Self::IMPOSSIBLE,
-        }
+    pub(super) fn intersect_preserved_ranks(self, other: Self) -> Self {
+        Self(self.0.zip(other.0).and_then(|(left, right)| {
+            let shared = intersect(&left.equal_ranks()?, &right.equal_ranks()?)?;
+            Some(RankPairs {
+                input: shared.clone(),
+                output: shared,
+                linked: true,
+            })
+        }))
     }
 }
 

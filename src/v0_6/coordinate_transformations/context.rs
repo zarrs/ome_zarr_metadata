@@ -109,7 +109,7 @@ impl<'a> LocalDimensions<'a> {
                 let forward = self.child(accum, &["forward".into()], &bijection.forward)?;
                 let inverse = self.child(accum, &["inverse".into()], &bijection.inverse)?;
                 let both_possible = forward.is_possible() && inverse.is_possible();
-                let dimensions = forward.same_rank(inverse);
+                let dimensions = forward.intersect_preserved_ranks(inverse);
                 if both_possible
                     && !dimensions.is_possible()
                     && bijection.dimensions().is_possible()

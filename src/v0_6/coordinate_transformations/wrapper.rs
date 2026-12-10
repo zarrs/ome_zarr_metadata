@@ -108,7 +108,7 @@ impl Validate for Bijection {
         let inverse = self.inverse.dimensions();
         if forward.is_possible()
             && inverse.is_possible()
-            && !forward.same_rank(inverse).is_possible()
+            && !forward.intersect_preserved_ranks(inverse).is_possible()
         {
             Self::report_rank_conflict(accum)?;
         }
@@ -120,7 +120,7 @@ impl TransformType for Bijection {
     fn dimensions(&self) -> TransformDimensions {
         self.forward
             .dimensions()
-            .same_rank(self.inverse.dimensions())
+            .intersect_preserved_ranks(self.inverse.dimensions())
     }
 }
 
@@ -157,9 +157,7 @@ impl Validate for ByDimension {
                     }
                 }
             }
-            if let Some(max) = outputs.last()
-                && max.checked_add(1) != Some(outputs.len())
-            {
+            if !output_axes_are_contiguous(&outputs) {
                 a.diagnose(Level::Error, "output axes are not contiguous from 0")?;
             }
             Ok(())
@@ -194,14 +192,17 @@ impl ByDimension {
                 return TransformDimensions::IMPOSSIBLE;
             }
         }
-        let output = outputs.len();
-        if let Some(max) = outputs.last()
-            && max.checked_add(1) != Some(output)
-        {
+        if !output_axes_are_contiguous(&outputs) {
             return TransformDimensions::IMPOSSIBLE;
         }
+        let output = outputs.len();
         TransformDimensions::independent(min_input..=usize::MAX, output..=output)
     }
+}
+
+fn output_axes_are_contiguous(axes: &BTreeSet<usize>) -> bool {
+    axes.last()
+        .is_none_or(|max| max.checked_add(1) == Some(axes.len()))
 }
 
 impl TransformType for ByDimension {

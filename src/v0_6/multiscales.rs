@@ -95,40 +95,36 @@ impl Validate for MultiscaleImage {
                         format_args!("duplicate path '{}'", ds.path),
                     )?;
                 }
-                a.with_keys(&[idx.into(), "coordinateTransformations".into()], |a2| {
-                    let Some(ct) = ds.transform() else {
-                        return Ok(());
-                    };
-                    let Some(out) = ds.output_name() else {
-                        return Ok(());
-                    };
-                    if Some(out) != intrinsic {
-                        a2.diagnose_at(
-                            0,
+                let Some(ct) = ds.transform() else {
+                    continue;
+                };
+                let Some(out) = ct.output.name.as_deref() else {
+                    continue;
+                };
+                a.with_keys(&[idx.into(), "coordinateTransformations".into(), 0.into()], |a| {
+                    let is_intrinsic = Some(out) == intrinsic;
+                    if !is_intrinsic {
+                        a.diagnose(
                             Level::Error,
                             "output coordinate system differs from other datasets",
                         )?;
-                    } else if self.get_coordinate_system(out).is_none() {
-                        a2.diagnose_at(
-                            0,
+                    } else if intrinsic_ndim.is_none() {
+                        a.diagnose(
                             Level::Error,
                             format_args!("unknown coordinate system '{out}'"),
                         )?;
                     }
-                    a2.with_key(0, |a3| {
-                        let dimensions = dimensions_with_local_refs(a3, &self.coordinate_systems, &ct.transform)?;
-                        if let Some(rank) = intrinsic_ndim
-                            && Some(out) == intrinsic
-                            && dimensions.is_compatible(None, None)
-                            && !dimensions.is_compatible(Some(rank), Some(rank))
-                        {
-                            a3.diagnose(
-                                Level::Error,
-                                format_args!("transformation is incompatible with the intrinsic dimensionality {rank}"),
-                            )?;
-                        }
-                        Ok(())
-                    })?;
+                    let dimensions = dimensions_with_local_refs(a, &self.coordinate_systems, &ct.transform)?;
+                    if let Some(rank) = intrinsic_ndim
+                        && is_intrinsic
+                        && dimensions.is_possible()
+                        && !dimensions.is_compatible(Some(rank), Some(rank))
+                    {
+                        a.diagnose(
+                            Level::Error,
+                            format_args!("transformation is incompatible with the intrinsic dimensionality {rank}"),
+                        )?;
+                    }
                     Ok(())
                 })?;
             }
