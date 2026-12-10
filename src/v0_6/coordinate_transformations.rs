@@ -211,16 +211,19 @@ pub(crate) fn require_named_io(
 ///
 /// References with a `path` are not resolved, as they refer to other zarr nodes.
 /// Keys are relative to the transformations array.
-pub(crate) fn validate_local_transform_graph(
+pub(crate) fn validate_local_transform_graph<'a, I>(
     accum: &mut Accumulator,
     systems: &[super::CoordinateSystem],
-    transforms: &[CoordinateTransform],
-) -> Result<(), DiagnosticError> {
+    transforms: impl Fn() -> I,
+) -> Result<(), DiagnosticError>
+where
+    I: Iterator<Item = &'a CoordinateTransform>,
+{
     use crate::NDim;
 
-    validate_graph_connectedness(accum, systems, transforms)?;
+    validate_graph_connectedness(accum, systems, transforms())?;
 
-    for (idx, ct) in transforms.iter().enumerate() {
+    for (idx, ct) in transforms().enumerate() {
         let mut resolve = |terminal_key: &'static str, system_ref: &CoordinateSystemRef| {
             let Some(name) = system_ref.as_local() else {
                 return Ok(None);
@@ -273,10 +276,10 @@ pub(crate) fn validate_local_transform_graph(
 /// Non-invertible transforms count as undirected edges.
 /// External references sharing the same `path` are treated as connected, since each referenced
 /// external group's own coordinate systems form a connected graph.
-fn validate_graph_connectedness(
+fn validate_graph_connectedness<'a>(
     accum: &mut Accumulator,
     systems: &[super::CoordinateSystem],
-    transforms: &[CoordinateTransform],
+    transforms: impl Iterator<Item = &'a CoordinateTransform>,
 ) -> Result<(), DiagnosticError> {
     use std::collections::{HashMap, HashSet, VecDeque};
 

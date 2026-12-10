@@ -42,11 +42,9 @@ impl Validate for Scene {
             for (idx, ct) in self.coordinate_transformations.iter().enumerate() {
                 a.with_key(idx, |a2| require_named_io(a2, ct))?;
             }
-            validate_local_transform_graph(
-                a,
-                &self.coordinate_systems,
-                &self.coordinate_transformations,
-            )?;
+            validate_local_transform_graph(a, &self.coordinate_systems, || {
+                self.coordinate_transformations.iter()
+            })?;
             Ok(())
         })?;
         Ok(())

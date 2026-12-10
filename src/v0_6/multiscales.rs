@@ -135,20 +135,15 @@ impl Validate for MultiscaleImage {
             Ok(())
         })?;
 
-        let cts: Vec<_> = self
-            .coordinate_transformations
-            .iter()
-            .flatten()
-            .cloned()
-            .collect();
+        let transforms = || self.coordinate_transformations.iter().flatten();
         accum.with_key("coordinateTransformations", |a| {
-            a.validate_iter(&cts)?;
-            for (idx, ct) in cts.iter().enumerate() {
+            a.validate_iter(transforms())?;
+            for (idx, ct) in transforms().enumerate() {
                 a.with_key(idx, |a2| {
                     self.validate_additional_transform(a2, ct, intrinsic)
                 })?;
             }
-            super::validate_local_transform_graph(a, &self.coordinate_systems, &cts)?;
+            super::validate_local_transform_graph(a, &self.coordinate_systems, transforms)?;
             Ok(())
         })?;
         Ok(())
