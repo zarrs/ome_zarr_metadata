@@ -145,11 +145,8 @@ impl Validate for ByDimension {
 
 impl TransformType for ByDimension {
     fn input_ndim(&self) -> Option<usize> {
-        self.transformations
-            .iter()
-            .flat_map(|s| s.input_axes.iter())
-            .max()
-            .map(|m| m + 1)
+        // Unused trailing input axes may be dropped, so input_axes only establishes a lower bound.
+        None
     }
 
     fn output_ndim(&self) -> Option<usize> {
@@ -158,6 +155,18 @@ impl TransformType for ByDimension {
             .flat_map(|s| s.output_axes.iter())
             .max()
             .map(|m| m + 1)
+    }
+
+    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
+        if self
+            .transformations
+            .iter()
+            .flat_map(|s| s.input_axes.iter())
+            .any(|&i| i >= input)
+        {
+            return Some(false);
+        }
+        Some(self.output_ndim()? == output)
     }
 }
 
@@ -197,5 +206,93 @@ impl Validate for ByDimensionItem {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::v0_6::Scene;
+
+    use super::*;
+
+    #[test]
+    fn by_dimension_allows_dropping_trailing_input_axis() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "z", "type": "space"},
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 1],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        scene.validate().unwrap();
+    }
+
+    #[test]
+    fn by_dimension_rejects_out_of_bounds_input_axis() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 2],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(scene.validate().is_err());
     }
 }
