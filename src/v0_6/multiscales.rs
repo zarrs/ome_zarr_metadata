@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
@@ -28,9 +29,9 @@ pub struct MultiscaleImage {
     pub coordinate_systems: Vec<CoordinateSystem>,
     /// The arrays storing the individual resolution levels.
     pub datasets: Vec<MultiscaleImageDataset>,
-    /// Additional transformations between the intrinsic coordinate system and others (optional).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub coordinate_transformations: Vec<CoordinateTransform>,
+    /// Optional list of one or more transformations between the intrinsic coordinate system and others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinate_transformations: Option<NonEmpty<CoordinateTransform>>,
     /// The type of downscaling method used to generate the multiscale image pyramid (optional).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
@@ -134,15 +135,15 @@ impl Validate for MultiscaleImage {
             Ok(())
         })?;
 
-        let cts = &self.coordinate_transformations;
+        let transforms = || self.coordinate_transformations.iter().flatten();
         accum.with_key("coordinateTransformations", |a| {
-            a.validate_iter(cts)?;
-            for (idx, ct) in cts.iter().enumerate() {
+            a.validate_iter(transforms())?;
+            for (idx, ct) in transforms().enumerate() {
                 a.with_key(idx, |a2| {
                     self.validate_additional_transform(a2, ct, intrinsic)
                 })?;
             }
-            super::validate_local_transform_graph(a, &self.coordinate_systems, cts)?;
+            super::validate_local_transform_graph(a, &self.coordinate_systems, transforms)?;
             Ok(())
         })?;
         Ok(())
@@ -250,9 +251,19 @@ impl Validate for MultiscaleImageDataset {
                         })?,
                     _ => (),
                 }
+                if ct.input.name.is_some() {
+                    a2.with_keys(&["input".into(), "name".into()], |a3| {
+                        a3.diagnose(Level::Error, "must be omitted")
+                    })?;
+                }
                 if ct.output.name.is_none() {
                     a2.with_keys(&["output".into(), "name".into()], |a3| {
                         a3.diagnose(Level::Error, "missing")
+                    })?;
+                }
+                if ct.output.path.is_some() {
+                    a2.with_keys(&["output".into(), "path".into()], |a3| {
+                        a3.diagnose(Level::Error, "must be omitted")
                     })?;
                 }
                 validate_dataset_transform(a2, &ct.transform)?;
@@ -343,9 +354,9 @@ impl TryFrom<crate::v0_5::MultiscaleImage> for MultiscaleImage {
                     CoordinateSystemRef::from_name(UPGRADE_TRANSFORMED_NAME),
                     convert_prev_transforms(cts)?,
                 );
-                vec![ct]
+                Some(NonEmpty::new(ct))
             }
-            _ => vec![],
+            _ => None,
         };
 
         Ok(Self {
@@ -378,6 +389,8 @@ mod tests {
             ms.intrinsic_coordinate_system().map(|cs| cs.name.as_str()),
             Some("intrinsic")
         );
+        let serialized = serde_json::to_value(ms).unwrap();
+        assert!(serialized["coordinateTransformations"].is_array());
     }
 
     #[test]
@@ -524,5 +537,69 @@ mod tests {
         let err = strict.validate(seq_ds).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
         assert!(err.to_string().contains("positive"), "{err}");
+    }
+
+    #[test]
+    fn dataset_rejects_input_name_and_output_path() {
+        let ds: MultiscaleImageDataset = serde_json::from_str(
+            r#"{
+                "path": "s0",
+                "coordinateTransformations": [
+                    {
+                        "type": "scale",
+                        "scale": [1, 1],
+                        "input": {"path": "s0", "name": "bogus"},
+                        "output": {"name": "intrinsic", "path": "other"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(ds.validate().is_err());
+    }
+
+    #[test]
+    fn multiscales_rejects_empty_coordinate_transformations() {
+        let err = serde_json::from_str::<MultiscaleImage>(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "intrinsic", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "datasets": [
+                    {
+                        "path": "s0",
+                        "coordinateTransformations": [
+                            {"type": "scale", "scale": [1, 1], "input": {"path": "s0"}, "output": {"name": "intrinsic"}}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": []
+            }"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn multiscales_rejects_disconnected_coordinate_systems() {
+        let ms: MultiscaleImage = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "intrinsic", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]},
+                    {"name": "orphan", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "datasets": [
+                    {
+                        "path": "s0",
+                        "coordinateTransformations": [
+                            {"type": "scale", "scale": [1, 1], "input": {"path": "s0"}, "output": {"name": "intrinsic"}}
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let err = ms.validate().unwrap_err().to_string();
+        assert!(err.contains("not connected"), "{err}");
     }
 }

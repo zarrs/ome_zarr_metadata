@@ -124,6 +124,12 @@ impl Validate for CoordinateSystemRef {
         if self.name.is_none() && self.path.is_none() {
             accum.diagnose(Level::Error, "reference has neither name nor path")?;
         }
+        if self.name.as_deref() == Some("") {
+            accum.diagnose_at("name", Level::Error, "empty")?;
+        }
+        if self.path.as_deref() == Some("") {
+            accum.diagnose_at("path", Level::Error, "empty")?;
+        }
         Ok(())
     }
 }
@@ -205,16 +211,19 @@ pub(crate) fn require_named_io(
 ///
 /// References with a `path` are not resolved, as they refer to other zarr nodes.
 /// Keys are relative to the transformations array.
-pub(crate) fn validate_local_transform_graph(
+pub(crate) fn validate_local_transform_graph<'a, I>(
     accum: &mut Accumulator,
     systems: &[super::CoordinateSystem],
-    transforms: &[CoordinateTransform],
-) -> Result<(), DiagnosticError> {
+    transforms: impl Fn() -> I,
+) -> Result<(), DiagnosticError>
+where
+    I: Iterator<Item = &'a CoordinateTransform>,
+{
     use crate::NDim;
 
-    // TODO: validate graph connectedness
+    validate_graph_connectedness(accum, systems, transforms())?;
 
-    for (idx, ct) in transforms.iter().enumerate() {
+    for (idx, ct) in transforms().enumerate() {
         let mut resolve = |terminal_key: &'static str, system_ref: &CoordinateSystemRef| {
             let Some(name) = system_ref.as_local() else {
                 return Ok(None);
@@ -258,6 +267,68 @@ pub(crate) fn validate_local_transform_graph(
             }
             (None, None) => (),
         }
+    }
+    Ok(())
+}
+
+/// Check that all coordinate systems and transform endpoints form a single connected component.
+///
+/// Non-invertible transforms count as undirected edges.
+/// External references sharing the same `path` are treated as connected, since each referenced
+/// external group's own coordinate systems form a connected graph.
+fn validate_graph_connectedness<'a>(
+    accum: &mut Accumulator,
+    systems: &[super::CoordinateSystem],
+    transforms: impl Iterator<Item = &'a CoordinateTransform>,
+) -> Result<(), DiagnosticError> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let mut adj: HashMap<CoordinateSystemRefKind<'_>, Vec<CoordinateSystemRefKind<'_>>> =
+        HashMap::new();
+    let mut by_path: HashMap<&str, Vec<CoordinateSystemRefKind<'_>>> = HashMap::new();
+
+    for cs in systems {
+        adj.entry(CoordinateSystemRefKind::Local { name: &cs.name })
+            .or_default();
+    }
+
+    for ct in transforms {
+        for r in [&ct.input, &ct.output] {
+            if let Some(p) = r.path.as_deref() {
+                by_path.entry(p).or_default().push(r.kind());
+            }
+        }
+        let input = ct.input.kind();
+        let output = ct.output.kind();
+        adj.entry(input).or_default().push(output);
+        adj.entry(output).or_default().push(input);
+    }
+
+    for group_nodes in by_path.values() {
+        for pair in group_nodes.windows(2) {
+            adj.entry(pair[0]).or_default().push(pair[1]);
+            adj.entry(pair[1]).or_default().push(pair[0]);
+        }
+    }
+
+    let Some(start) = adj.keys().next().copied() else {
+        return Ok(());
+    };
+    let mut visited = HashSet::with_capacity(adj.len());
+    let mut queue = VecDeque::new();
+    visited.insert(start);
+    queue.push_back(start);
+
+    while let Some(cur) = queue.pop_front() {
+        for &next in &adj[&cur] {
+            if visited.insert(next) {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    if visited.len() < adj.len() {
+        accum.diagnose(Level::Error, "coordinate systems graph is not connected")?;
     }
     Ok(())
 }
@@ -491,5 +562,42 @@ mod tests {
         assert_eq!(i, Interpolation::BsplineCubic);
         let i: Interpolation = serde_json::from_str("\"cubic\"").unwrap();
         assert_eq!(i, Interpolation::Custom("cubic".into()));
+    }
+
+    #[test]
+    fn ref_rejects_empty_strings() {
+        let empty_name = CoordinateSystemRef::from_name("");
+        assert!(empty_name.validate().is_err());
+        let empty_path = CoordinateSystemRef::from_path("");
+        assert!(empty_path.validate().is_err());
+    }
+
+    #[test]
+    fn scene_graph_connectedness() {
+        use crate::v0_6::Scene;
+
+        let disconnected: Scene = serde_json::from_str(
+            r#"{
+                "coordinateTransformations": [
+                    {"type": "identity", "input": {"path": "a", "name": "p"}, "output": {"path": "b", "name": "p"}},
+                    {"type": "identity", "input": {"path": "c", "name": "p"}, "output": {"path": "d", "name": "p"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let err = disconnected.validate().unwrap_err().to_string();
+        assert!(err.contains("not connected"), "{err}");
+
+        // Two transforms referencing distinct CS in the same external group ("a") remain connected.
+        let connected_via_external: Scene = serde_json::from_str(
+            r#"{
+                "coordinateTransformations": [
+                    {"type": "identity", "input": {"path": "a", "name": "cs1"}, "output": {"path": "b", "name": "p"}},
+                    {"type": "identity", "input": {"path": "a", "name": "cs2"}, "output": {"path": "c", "name": "p"}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        connected_via_external.validate().unwrap();
     }
 }

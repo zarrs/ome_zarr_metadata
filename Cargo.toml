@@ -20,6 +20,7 @@ exclude = [
 
 [dependencies]
 monostate = "1.0.2"
+nonempty = { version = "0.12", features = ["serialize"] }
 paste = "1.0.15"
 pep440_rs = "0.7.3"
 serde = { version = "1.0.184", features = ["derive"] }
