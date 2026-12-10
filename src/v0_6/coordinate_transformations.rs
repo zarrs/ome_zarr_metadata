@@ -280,60 +280,46 @@ fn validate_graph_connectedness(
 ) -> Result<(), DiagnosticError> {
     use std::collections::{HashMap, HashSet, VecDeque};
 
-    let mut nodes: Vec<CoordinateSystemRef> = systems
-        .iter()
-        .map(|cs| CoordinateSystemRef::from_name(&cs.name))
-        .collect();
-    let mut adj: HashMap<CoordinateSystemRef, Vec<CoordinateSystemRef>> = HashMap::new();
-    let mut by_path: HashMap<&str, Vec<CoordinateSystemRef>> = HashMap::new();
+    let mut adj: HashMap<CoordinateSystemRefKind<'_>, Vec<CoordinateSystemRefKind<'_>>> =
+        HashMap::new();
+    let mut by_path: HashMap<&str, Vec<CoordinateSystemRefKind<'_>>> = HashMap::new();
 
-    for node in &nodes {
-        adj.entry(node.clone()).or_default();
+    for cs in systems {
+        adj.entry(CoordinateSystemRefKind::Local { name: &cs.name })
+            .or_default();
     }
 
     for ct in transforms {
         for r in [&ct.input, &ct.output] {
-            if !adj.contains_key(r) {
-                nodes.push(r.clone());
-                adj.entry(r.clone()).or_default();
-            }
             if let Some(p) = r.path.as_deref() {
-                by_path.entry(p).or_default().push(r.clone());
+                by_path.entry(p).or_default().push(r.kind());
             }
         }
-        adj.entry(ct.input.clone())
-            .or_default()
-            .push(ct.output.clone());
-        adj.entry(ct.output.clone())
-            .or_default()
-            .push(ct.input.clone());
+        let input = ct.input.kind();
+        let output = ct.output.kind();
+        adj.entry(input).or_default().push(output);
+        adj.entry(output).or_default().push(input);
     }
 
     for group_nodes in by_path.values() {
         for pair in group_nodes.windows(2) {
-            adj.entry(pair[0].clone())
-                .or_default()
-                .push(pair[1].clone());
-            adj.entry(pair[1].clone())
-                .or_default()
-                .push(pair[0].clone());
+            adj.entry(pair[0]).or_default().push(pair[1]);
+            adj.entry(pair[1]).or_default().push(pair[0]);
         }
     }
 
-    let Some(start) = nodes.first() else {
+    let Some(start) = adj.keys().next().copied() else {
         return Ok(());
     };
-    let mut visited: HashSet<&CoordinateSystemRef> = HashSet::with_capacity(nodes.len());
+    let mut visited = HashSet::with_capacity(adj.len());
     let mut queue = VecDeque::new();
     visited.insert(start);
     queue.push_back(start);
 
     while let Some(cur) = queue.pop_front() {
-        if let Some(neighbors) = adj.get(cur) {
-            for next in neighbors {
-                if visited.insert(next) {
-                    queue.push_back(next);
-                }
+        for &next in &adj[&cur] {
+            if visited.insert(next) {
+                queue.push_back(next);
             }
         }
     }
