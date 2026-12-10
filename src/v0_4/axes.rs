@@ -3,7 +3,7 @@
 //! <https://ngff.openmicroscopy.org/0.4/#axes-md>.
 
 use serde::{Deserialize, Serialize};
-use validatrix::{Accumulator, DiagnosticError, Validate};
+use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 /// `axis` element metadata. Represents a dimension (axis) of a physical coordinate space.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -20,28 +20,26 @@ pub struct Axis {
 }
 
 impl Validate for Axis {
-    fn validate_inner(&self, _accum: &mut Accumulator) -> Result<(), DiagnosticError> {
+    fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         let (Some(t), Some(u)) = (&self.r#type, &self.unit) else {
             return Ok(());
         };
         match u {
-            AxisUnit::Space(u) => {
-                if t != &AxisType::Space {
-                    log::warn!(
-                        "got space unit {u:?} for {t:?} axis with name '{}'",
-                        self.name
-                    );
-                }
+            AxisUnit::Space(u) if t != &AxisType::Space => {
+                accum.diagnose_at(
+                    "unit",
+                    Level::Warning,
+                    format_args!("got space unit {u:?} for {t:?} axis"),
+                )?;
             }
-            AxisUnit::Time(u) => {
-                if t != &AxisType::Time {
-                    log::warn!(
-                        "got time unit {u:?} for {t:?} axis with name '{}'",
-                        self.name
-                    );
-                }
+            AxisUnit::Time(u) if t != &AxisType::Time => {
+                accum.diagnose_at(
+                    "unit",
+                    Level::Warning,
+                    format_args!("got time unit {u:?} for {t:?} axis"),
+                )?;
             }
-            AxisUnit::Custom(_) => (),
+            _ => (),
         }
         Ok(())
     }
