@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
 use crate::{util::ValidNum, v0_5 as prev};
 
 /// `identity` transformation.
@@ -17,12 +17,8 @@ impl Validate for Identity {
 }
 
 impl TransformType for Identity {
-    fn input_ndim(&self) -> Option<usize> {
-        None
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        Some(input == output)
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::linked(0, 0)
     }
 }
 
@@ -68,8 +64,8 @@ impl From<Vec<f64>> for Translation {
 }
 
 impl TransformType for Translation {
-    fn input_ndim(&self) -> Option<usize> {
-        Some(self.translation.len())
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::fixed(self.translation.len(), self.translation.len())
     }
 }
 
@@ -121,8 +117,8 @@ impl From<Vec<f64>> for Scale {
 }
 
 impl TransformType for Scale {
-    fn input_ndim(&self) -> Option<usize> {
-        Some(self.scale.len())
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::fixed(self.scale.len(), self.scale.len())
     }
 }
 

@@ -5,7 +5,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
+
+pub(super) fn required_rank(indices: impl Iterator<Item = usize>) -> Option<usize> {
+    match indices.max() {
+        Some(index) => index.checked_add(1),
+        None => Some(0),
+    }
+}
 
 pub(super) fn unique_indices(
     accum: &mut Accumulator,
@@ -53,8 +60,8 @@ impl Validate for MapAxis {
 }
 
 impl TransformType for MapAxis {
-    fn input_ndim(&self) -> Option<usize> {
-        Some(self.map_axis.len())
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::fixed(self.map_axis.len(), self.map_axis.len())
     }
 }
 
@@ -80,34 +87,27 @@ impl Validate for ProjectAxis {
         }
         unique_indices(accum, "droppedInputs", &self.dropped_inputs)?;
         unique_indices(accum, "createdOutputs", &self.created_outputs)?;
+        if !self.dimensions().is_possible() {
+            accum.diagnose(
+                Level::Error,
+                "axis indices cannot fit the required input and output ranks",
+            )?;
+        }
         Ok(())
     }
 }
 
 impl TransformType for ProjectAxis {
-    fn input_ndim(&self) -> Option<usize> {
-        None
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        None
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        if self.dropped_inputs.len() > input || self.created_outputs.len() > output {
-            return Some(false);
-        }
-        if let Some(di) = self.dropped_inputs.iter().max()
-            && *di >= input
-        {
-            return Some(false);
-        }
-        if let Some(co) = self.created_outputs.iter().max()
-            && *co >= output
-        {
-            return Some(false);
-        }
-        Some(input + self.created_outputs.len() == output + self.dropped_inputs.len())
+    fn dimensions(&self) -> TransformDimensions {
+        let (Some(input_min), Some(output_min)) = (
+            required_rank(self.dropped_inputs.iter().copied()),
+            required_rank(self.created_outputs.iter().copied()),
+        ) else {
+            return TransformDimensions::IMPOSSIBLE;
+        };
+        TransformDimensions::linked(self.dropped_inputs.len(), self.created_outputs.len())
+            .restrict_input(input_min..=usize::MAX)
+            .restrict_output(output_min..=usize::MAX)
     }
 }
 
@@ -121,21 +121,21 @@ mod tests {
             dropped_inputs: vec![],
             created_outputs: vec![0],
         };
-        assert_eq!(create.check_ndim(2, 3), Some(true));
-        assert_eq!(create.check_ndim(3, 3), Some(false));
+        assert!(create.dimensions().is_compatible(Some(2), Some(3)));
+        assert!(!create.dimensions().is_compatible(Some(3), Some(3)));
 
         let drop = ProjectAxis {
             dropped_inputs: vec![0, 1],
             created_outputs: vec![],
         };
-        assert_eq!(drop.check_ndim(3, 1), Some(true));
-        assert_eq!(drop.check_ndim(3, 2), Some(false));
+        assert!(drop.dimensions().is_compatible(Some(3), Some(1)));
+        assert!(!drop.dimensions().is_compatible(Some(3), Some(2)));
 
         let both = ProjectAxis {
             dropped_inputs: vec![0],
             created_outputs: vec![0],
         };
-        assert_eq!(both.check_ndim(3, 3), Some(true));
-        assert_eq!(both.check_ndim(3, 2), Some(false));
+        assert!(both.dimensions().is_compatible(Some(3), Some(3)));
+        assert!(!both.dimensions().is_compatible(Some(3), Some(2)));
     }
 }

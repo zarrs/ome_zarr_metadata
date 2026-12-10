@@ -5,7 +5,7 @@ use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 use crate::linalg::Matrix;
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
 
 /// `affine` transformation: either an inline matrix or a path to a zarr array.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -53,17 +53,13 @@ impl Validate for Affine {
 }
 
 impl TransformType for Affine {
-    fn input_ndim(&self) -> Option<usize> {
+    fn dimensions(&self) -> TransformDimensions {
         match self {
-            Affine::Inline { affine } => Some(affine.cols().saturating_sub(1)),
-            _ => None,
-        }
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        match self {
-            Affine::Inline { affine } => Some(affine.rows()),
-            _ => None,
+            Affine::Inline { affine } => match affine.cols().checked_sub(1) {
+                Some(input) => TransformDimensions::fixed(input, affine.rows()),
+                None => TransformDimensions::IMPOSSIBLE,
+            },
+            Affine::Path { .. } => TransformDimensions::independent(0..=usize::MAX, 0..=usize::MAX),
         }
     }
 }
@@ -89,15 +85,8 @@ impl Validate for Rotation {
         match self {
             Rotation::Inline { rotation } => accum.with_key("rotation", |a| {
                 rotation.validate_inner(a)?;
-                if rotation.rows() < 2 {
-                    a.diagnose(
-                        Level::Error,
-                        format_args!(
-                            "rotation matrix must be at least 2x2; got {}x{}",
-                            rotation.rows(),
-                            rotation.cols()
-                        ),
-                    )?;
+                if rotation.rows() == 0 {
+                    a.diagnose(Level::Error, "empty")?;
                 }
                 if rotation.is_orthogonal(1e-6) {
                     let det = rotation
@@ -125,10 +114,13 @@ impl Validate for Rotation {
 }
 
 impl TransformType for Rotation {
-    fn input_ndim(&self) -> Option<usize> {
+    fn dimensions(&self) -> TransformDimensions {
         match self {
-            Rotation::Inline { rotation } => Some(rotation.rows()),
-            _ => None,
+            Rotation::Inline { rotation } if rotation.is_square() => {
+                TransformDimensions::fixed(rotation.rows(), rotation.cols())
+            }
+            Rotation::Inline { .. } => TransformDimensions::IMPOSSIBLE,
+            Rotation::Path { .. } => TransformDimensions::linked(0, 0),
         }
     }
 }
@@ -136,6 +128,19 @@ impl TransformType for Rotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_rank() {
+        let rotation: Rotation = serde_json::from_str(r#"{"rotation": [[1]]}"#).unwrap();
+        rotation.validate().unwrap();
+        assert_eq!(rotation.dimensions().exact_input(), Some(1));
+        assert_eq!(rotation.dimensions().exact_output(), Some(1));
+
+        let path: Rotation = serde_json::from_str(r#"{"path": "matrix"}"#).unwrap();
+        assert_eq!(path.dimensions().exact_input(), None);
+        assert!(path.dimensions().is_compatible(Some(3), Some(3)));
+        assert!(!path.dimensions().is_compatible(Some(3), Some(2)));
+    }
 
     #[test]
     fn affine_rejects_one_column() {
@@ -152,8 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn rotation_rejects_1x1() {
-        let r: Rotation = serde_json::from_str(r#"{"rotation": [[1]]}"#).unwrap();
+    fn rotation_rejects_1d_reflection() {
+        let r: Rotation = serde_json::from_str(r#"{"rotation": [[-1]]}"#).unwrap();
         assert!(r.validate().is_err());
     }
 

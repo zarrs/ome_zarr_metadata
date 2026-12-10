@@ -12,8 +12,12 @@ use crate::{Error, MaybeNDim, NDim};
 
 pub use crate::v0_5::MultiscaleImageMetadata;
 
-use super::coordinate_systems::{find_system, validate_coordinate_systems};
-use super::coordinate_transformations::{convert_prev_transforms, require_named_io};
+use super::coordinate_systems::{
+    find_system, validate_coordinate_systems, validate_multiscale_axes,
+};
+use super::coordinate_transformations::{
+    convert_prev_transforms, dimensions_with_local_refs, require_named_io,
+};
 use super::{CoordinateSystem, CoordinateSystemRef, CoordinateTransform, SubTransform, Transform};
 
 /// `multiscales` element metadata. Describes a multiscale image.
@@ -59,24 +63,6 @@ impl MaybeNDim for MultiscaleImage {
     }
 }
 
-fn check_ndim(
-    accum: &mut Accumulator,
-    key: &'static str,
-    got: Option<usize>,
-    expected: Option<usize>,
-) -> Result<(), DiagnosticError> {
-    if let (Some(g), Some(e)) = (got, expected)
-        && g != e
-    {
-        accum.diagnose_at(
-            key,
-            Level::Error,
-            format_args!("dimensionality {g} does not match coordinate system dimensionality {e}"),
-        )?;
-    }
-    Ok(())
-}
-
 impl Validate for MultiscaleImage {
     fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         accum.with_key("coordinateSystems", |a| {
@@ -84,6 +70,11 @@ impl Validate for MultiscaleImage {
                 a.diagnose(Level::Error, "empty")?;
             }
             validate_coordinate_systems(a, &self.coordinate_systems)?;
+            for (i, system) in self.coordinate_systems.iter().enumerate() {
+                a.with_keys(&[i.into(), "axes".into()], |a| {
+                    validate_multiscale_axes(a, &system.axes)
+                })?;
+            }
             Ok(())
         })?;
 
@@ -125,8 +116,17 @@ impl Validate for MultiscaleImage {
                         )?;
                     }
                     a2.with_key(0, |a3| {
-                        check_ndim(a3, "input", ct.input_ndim(), intrinsic_ndim)?;
-                        check_ndim(a3, "output", ct.output_ndim(), intrinsic_ndim)?;
+                        let dimensions = dimensions_with_local_refs(a3, &self.coordinate_systems, &ct.transform)?;
+                        if let Some(rank) = intrinsic_ndim
+                            && Some(out) == intrinsic
+                            && dimensions.is_compatible(None, None)
+                            && !dimensions.is_compatible(Some(rank), Some(rank))
+                        {
+                            a3.diagnose(
+                                Level::Error,
+                                format_args!("transformation is incompatible with the intrinsic dimensionality {rank}"),
+                            )?;
+                        }
                         Ok(())
                     })?;
                     Ok(())
@@ -217,7 +217,7 @@ impl MultiscaleImageDataset {
 
 impl MaybeNDim for MultiscaleImageDataset {
     fn maybe_ndim(&self) -> Option<usize> {
-        self.transform().and_then(|t| t.input_ndim())
+        self.transform().and_then(|t| t.dimensions().exact_input())
     }
 }
 

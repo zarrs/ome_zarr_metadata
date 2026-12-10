@@ -8,14 +8,17 @@ use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 use crate::Error;
 use crate::v0_5 as prev;
 
+mod context;
 mod core;
 mod dimension;
+mod dimensions;
 mod matrix;
 mod vector_field;
 mod wrapper;
 
 pub use self::core::{Identity, Scale, Translation};
 pub use dimension::{MapAxis, ProjectAxis};
+pub use dimensions::TransformDimensions;
 pub use matrix::{Affine, Rotation};
 pub use vector_field::{Coordinates, Displacements, Interpolation};
 pub use wrapper::{Bijection, ByDimension, ByDimensionItem, Sequence};
@@ -150,14 +153,9 @@ pub struct CoordinateTransform {
 }
 
 impl CoordinateTransform {
-    /// Input dimensionality, if it can be determined from the parameters.
-    pub fn input_ndim(&self) -> Option<usize> {
-        self.transform.input_ndim()
-    }
-
-    /// Output dimensionality, if it can be determined from the parameters.
-    pub fn output_ndim(&self) -> Option<usize> {
-        self.transform.output_ndim()
+    /// Input and output rank constraints derived from the transform parameters.
+    pub fn dimensions(&self) -> TransformDimensions {
+        self.transform.dimensions()
     }
 
     /// Create a new, unnamed transformation.
@@ -315,17 +313,7 @@ pub(crate) fn require_named_io(
     Ok(())
 }
 
-/// Validate references from transformations to coordinate systems defined in the same document.
-///
-/// For each transformation whose `input` or `output` refers to a coordinate system
-/// by `name` only (i.e. without `path`), check that the system exists in `systems`.
-///
-/// If both systems are resolved, check the transformation's dimensionality against them
-/// with [`TransformType::check_ndim`].
-/// If only one is resolved, compare it with the transformation's dimensionality on that side,
-/// where that can be determined.
-///
-/// References with a `path` are not resolved, as they refer to other zarr nodes.
+/// Validate references and ranks for coordinate systems defined in the same document.
 /// Keys are relative to the transformations array.
 pub(crate) fn validate_local_transform_graph<'a, I>(
     accum: &mut Accumulator,
@@ -335,56 +323,26 @@ pub(crate) fn validate_local_transform_graph<'a, I>(
 where
     I: Iterator<Item = &'a CoordinateTransform>,
 {
-    use crate::NDim;
-
     validate_graph_connectedness(accum, systems, transforms())?;
 
+    let local = context::LocalDimensions::new(systems);
     for (idx, ct) in transforms().enumerate() {
-        let mut resolve = |terminal_key: &'static str, system_ref: &CoordinateSystemRef| {
-            let Some(name) = system_ref.as_local() else {
-                return Ok(None);
-            };
-            let cs = systems.iter().find(|cs| cs.name == name);
-            if cs.is_none() {
-                accum.with_keys(&[idx.into(), terminal_key.into(), "name".into()], |a| {
-                    a.diagnose(
-                        Level::Error,
-                        format_args!("unknown coordinate system '{name}'"),
-                    )
-                })?;
-            }
-            Ok::<_, DiagnosticError>(cs)
-        };
-        let input_cs = resolve("input", &ct.input)?;
-        let output_cs = resolve("output", &ct.output)?;
-
-        match (input_cs, output_cs) {
-            (Some(i), Some(o)) => {
-                if ct.transform.check_ndim(i.ndim(), o.ndim()) == Some(false) {
-                    accum.diagnose_at(
-                        idx,
-                        Level::Error,
-                        format_args!(
-                            "transformation is not compatible with input coordinate system \
-                             '{}' ({}D) and output coordinate system '{}' ({}D)",
-                            i.name,
-                            i.ndim(),
-                            o.name,
-                            o.ndim()
-                        ),
-                    )?;
-                }
-            }
-            (Some(cs), None) => {
-                check_one_side(accum, idx, "input", ct.input_ndim(), cs)?;
-            }
-            (None, Some(cs)) => {
-                check_one_side(accum, idx, "output", ct.output_ndim(), cs)?;
-            }
-            (None, None) => (),
-        }
+        accum.with_key(idx, |a| {
+            let dimensions = local.transform(a, &ct.transform)?;
+            local.bind(a, dimensions, Some(&ct.input), Some(&ct.output))?;
+            Ok(())
+        })?;
     }
     Ok(())
+}
+
+/// Rank constraints on a transform after resolving its nested local references.
+pub(super) fn dimensions_with_local_refs(
+    accum: &mut Accumulator,
+    systems: &[super::CoordinateSystem],
+    transform: &Transform,
+) -> Result<TransformDimensions, DiagnosticError> {
+    context::LocalDimensions::new(systems).transform(accum, transform)
 }
 
 /// Check that all coordinate systems and transform endpoints form a single connected component.
@@ -409,15 +367,27 @@ fn validate_graph_connectedness<'a>(
     }
 
     for ct in transforms {
-        for r in [&ct.input, &ct.output] {
-            if let Some(p) = r.path.as_deref() {
-                by_path.entry(p).or_default().push(r.kind());
-            }
-        }
+        let mut register = |reference: &'a CoordinateSystemRef| {
+            let kind = reference.kind();
+            adj.entry(kind).or_insert_with(|| {
+                if let Some(path) = reference.path.as_deref() {
+                    by_path.entry(path).or_default().push(kind);
+                }
+                Vec::new()
+            });
+        };
+        register(&ct.input);
+        register(&ct.output);
+        context::visit_nested_references(&ct.transform, &mut register);
+
         let input = ct.input.kind();
-        let output = ct.output.kind();
-        adj.entry(input).or_default().push(output);
-        adj.entry(output).or_default().push(input);
+        let mut connect = |reference: &'a CoordinateSystemRef| {
+            let kind = reference.kind();
+            adj.entry(input).or_default().push(kind);
+            adj.entry(kind).or_default().push(input);
+        };
+        connect(&ct.output);
+        context::visit_nested_references(&ct.transform, &mut connect);
     }
 
     for group_nodes in by_path.values() {
@@ -445,35 +415,6 @@ fn validate_graph_connectedness<'a>(
 
     if visited.len() < adj.len() {
         accum.diagnose(Level::Error, "coordinate systems graph is not connected")?;
-    }
-    Ok(())
-}
-
-/// Compare a transformation's dimensionality on one side with that of a coordinate system.
-fn check_one_side(
-    accum: &mut Accumulator,
-    idx: usize,
-    terminal_key: &'static str,
-    transform_ndim: Option<usize>,
-    cs: &super::CoordinateSystem,
-) -> Result<(), DiagnosticError> {
-    use crate::NDim;
-
-    let Some(n) = transform_ndim else {
-        return Ok(());
-    };
-    let expected = cs.ndim();
-    if n != expected {
-        accum.with_keys(&[idx.into(), terminal_key.into()], |a| {
-            a.diagnose(
-                Level::Error,
-                format_args!(
-                    "transformation {terminal_key} dimensionality {n} does not match \
-                 coordinate system '{}' dimensionality {expected}",
-                    cs.name
-                ),
-            )
-        })?;
     }
     Ok(())
 }
@@ -542,89 +483,8 @@ macro_rules! impl_from_variant {
 
 /// Common behaviour of the types wrapped by [`Transform`].
 pub trait TransformType: Into<Transform> + Validate {
-    /// Input dimensionality, if it can be determined from the parameters.
-    fn input_ndim(&self) -> Option<usize>;
-
-    /// Output dimensionality, if it can be determined from the parameters.
-    ///
-    /// Defaults to [`TransformType::input_ndim`].
-    fn output_ndim(&self) -> Option<usize> {
-        self.input_ndim()
-    }
-
-    /// Check whether the transformation is valid for the given input and output dimensionalities.
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        if let Some(i) = self.input_ndim()
-            && i != input
-        {
-            return Some(false);
-        }
-        if let Some(o) = self.output_ndim()
-            && o != output
-        {
-            return Some(false);
-        }
-        match (self.input_ndim(), self.output_ndim()) {
-            (Some(_), Some(_)) => Some(true),
-            _ => None,
-        }
-    }
-}
-
-impl Transform {
-    /// Infer the output dimensionality given a known input dimensionality, if determinable.
-    pub(super) fn infer_output_ndim(&self, input: usize) -> Option<usize> {
-        if let Some(o) = self.output_ndim() {
-            return Some(o);
-        }
-        match self {
-            Self::Identity(_) | Self::Displacements(_) | Self::Bijection(_) => Some(input),
-            Self::ProjectAxis(p) => {
-                if p.dropped_inputs.len() > input {
-                    return None;
-                }
-                (input + p.created_outputs.len()).checked_sub(p.dropped_inputs.len())
-            }
-            Self::Sequence(s) => {
-                let mut cur = Some(input);
-                for t in &s.transformations {
-                    cur = match cur {
-                        Some(d) => t.infer_output_ndim(d),
-                        None => t.output_ndim(),
-                    };
-                }
-                cur
-            }
-            _ => None,
-        }
-    }
-
-    /// Infer the input dimensionality given a known output dimensionality, if determinable.
-    pub(super) fn infer_input_ndim(&self, output: usize) -> Option<usize> {
-        if let Some(i) = self.input_ndim() {
-            return Some(i);
-        }
-        match self {
-            Self::Identity(_) | Self::Displacements(_) | Self::Bijection(_) => Some(output),
-            Self::ProjectAxis(p) => {
-                if p.created_outputs.len() > output {
-                    return None;
-                }
-                (output + p.dropped_inputs.len()).checked_sub(p.created_outputs.len())
-            }
-            Self::Sequence(s) => {
-                let mut cur = Some(output);
-                for t in s.transformations.iter().rev() {
-                    cur = match cur {
-                        Some(d) => t.infer_input_ndim(d),
-                        None => t.input_ndim(),
-                    };
-                }
-                cur
-            }
-            _ => None,
-        }
-    }
+    /// Input and output rank constraints derived from the transform parameters.
+    fn dimensions(&self) -> TransformDimensions;
 }
 
 impl_from_variant!(
@@ -643,16 +503,8 @@ impl_from_variant!(
 );
 
 impl TransformType for Transform {
-    fn input_ndim(&self) -> Option<usize> {
-        dispatch_transform_type!(self, t => TransformType::input_ndim(t))
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        dispatch_transform_type!(self, t => TransformType::output_ndim(t))
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        dispatch_transform_type!(self, t => TransformType::check_ndim(t, input, output))
+    fn dimensions(&self) -> TransformDimensions {
+        dispatch_transform_type!(self, t => TransformType::dimensions(t))
     }
 }
 
@@ -731,7 +583,7 @@ mod tests {
         let s = r#"{"type":"sequence","transformations":[{"type":"scale","scale":[1,2]},{"type":"translation","translation":[3,4]}]}"#;
         let ct: Transform = serde_json::from_str(s).unwrap();
         ct.validate().unwrap();
-        assert_eq!(ct.input_ndim(), Some(2));
+        assert_eq!(ct.dimensions().exact_input(), Some(2));
     }
 
     #[test]

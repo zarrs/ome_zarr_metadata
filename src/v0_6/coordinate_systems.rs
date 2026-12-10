@@ -176,12 +176,28 @@ impl Validate for CoordinateSystem {
     }
 }
 
-/// Validate the axes of a coordinate system.
-///
-/// - each axis is internally valid
-/// - axis names are unique
-/// - axes are in order ?time, ?, ?space, space, space
-pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticError> {
+fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticError> {
+    let mut names = BTreeSet::new();
+    for (idx, axis) in axes.iter().enumerate() {
+        accum.with_key(idx, |a| {
+            axis.validate_inner(a)?;
+            if !names.insert(axis.name.as_str()) {
+                a.diagnose(
+                    Level::Error,
+                    format_args!("duplicate axis name '{}'", axis.name),
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Validate the rank and axis ordering required for multiscale images.
+pub(crate) fn validate_multiscale_axes(
+    accum: &mut Accumulator,
+    axes: &[Axis],
+) -> Result<(), DiagnosticError> {
     if axes.len() < 2 || axes.len() > 5 {
         accum.diagnose(
             Level::Error,
@@ -192,21 +208,14 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
     let mut done_time = false;
     let mut done_channel_custom = false;
     let mut n_space = 0;
-    let mut names: BTreeSet<&str> = BTreeSet::default();
+    let mut n_array = 0;
 
     for (idx, ax) in axes.iter().enumerate() {
-        accum.with_key(idx, |a| {
-            ax.validate_inner(a)?;
-            if !names.insert(ax.name.as_str()) {
-                a.diagnose(
-                    Level::Error,
-                    format_args!("duplicate axis name '{}'", ax.name),
-                )?;
-            }
-            Ok(())
-        })?;
         match ax.r#type {
             Some(AxisType::Space) => {
+                if n_array > 0 {
+                    accum.diagnose_at(idx, Level::Error, "cannot mix space and array axes")?;
+                }
                 n_space += 1;
                 if n_space > 3 {
                     accum.diagnose_at(
@@ -218,8 +227,16 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
                 done_time = true;
                 done_channel_custom = true;
             }
+            Some(AxisType::Array) => {
+                if n_space > 0 {
+                    accum.diagnose_at(idx, Level::Error, "cannot mix array and space axes")?;
+                }
+                n_array += 1;
+                done_time = true;
+                done_channel_custom = true;
+            }
             Some(AxisType::Time) => {
-                if done_time || done_channel_custom || n_space > 0 {
+                if done_time || done_channel_custom || n_space > 0 || n_array > 0 {
                     accum.diagnose_at(idx, Level::Error, "unexpected time axis")?;
                 }
                 done_time = true;
@@ -228,9 +245,8 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
             | Some(AxisType::Channel)
             | Some(AxisType::Coordinate)
             | Some(AxisType::Displacement)
-            | Some(AxisType::Array)
             | Some(AxisType::Custom(_)) => {
-                if done_channel_custom || n_space > 0 {
+                if done_channel_custom || n_space > 0 || n_array > 0 {
                     accum.diagnose_at(
                         idx,
                         Level::Error,
@@ -242,7 +258,14 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
             }
         }
     }
-    if n_space < 2 {
+    if n_array > 0 {
+        if n_array < 2 {
+            accum.diagnose(
+                Level::Error,
+                format_args!("got {n_array} array axes, expected at least 2"),
+            )?;
+        }
+    } else if n_space < 2 {
         accum.diagnose(
             Level::Error,
             format_args!("got {n_space} space axes, expected 2-3"),
@@ -343,5 +366,59 @@ mod tests {
         let err = strict.validate(ax).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
         assert!(err.to_string().contains("space unit"), "{err}");
+    }
+
+    #[test]
+    fn array_coordinate_systems() {
+        let validate_image = |system: &CoordinateSystem| {
+            let image: crate::v0_6::MultiscaleImage = serde_json::from_value(serde_json::json!({
+                "coordinateSystems": [system],
+                "datasets": [{
+                    "path": "s0",
+                    "coordinateTransformations": [{
+                        "type": "identity",
+                        "input": {"path": "s0"},
+                        "output": {"name": system.name}
+                    }]
+                }]
+            }))
+            .unwrap();
+            image.validate()
+        };
+        let cs2: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"arr2","axes":[{"name":"j","type":"array"},{"name":"i","type":"array"}]}"#,
+        )
+        .unwrap();
+        validate_image(&cs2).unwrap();
+
+        let cs5: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"arr5","axes":[
+                {"name":"d0","type":"array"},
+                {"name":"d1","type":"array"},
+                {"name":"d2","type":"array"},
+                {"name":"d3","type":"array"},
+                {"name":"d4","type":"array"}
+            ]}"#,
+        )
+        .unwrap();
+        validate_image(&cs5).unwrap();
+
+        let cs1: CoordinateSystem =
+            serde_json::from_str(r#"{"name":"arr1","axes":[{"name":"i","type":"array"}]}"#)
+                .unwrap();
+        cs1.validate().unwrap();
+        assert!(validate_image(&cs1).is_err());
+
+        let mixed: CoordinateSystem = serde_json::from_str(
+            r#"{"name":"mixed","axes":[
+                {"name":"j","type":"array"},
+                {"name":"i","type":"array"},
+                {"name":"y","type":"space"},
+                {"name":"x","type":"space"}
+            ]}"#,
+        )
+        .unwrap();
+        mixed.validate().unwrap();
+        assert!(validate_image(&mixed).is_err());
     }
 }

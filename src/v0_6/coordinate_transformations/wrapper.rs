@@ -5,14 +5,44 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::dimension::unique_indices;
-use super::{SubTransform, Transform, TransformType};
+use super::dimension::{required_rank, unique_indices};
+use super::{SubTransform, TransformDimensions, TransformType};
 
 /// `sequence` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Sequence {
     /// Transformations to apply in order.
     pub transformations: Vec<SubTransform>,
+}
+
+impl Sequence {
+    pub(super) fn compose(
+        children: impl IntoIterator<Item = TransformDimensions>,
+    ) -> (TransformDimensions, Option<usize>) {
+        let mut children = children.into_iter();
+        let Some(mut current) = children.next() else {
+            return (TransformDimensions::IMPOSSIBLE, None);
+        };
+        for (index, next) in children.enumerate() {
+            let both_possible = current.is_possible() && next.is_possible();
+            current = current.then(next);
+            if !current.is_possible() {
+                return (current, both_possible.then_some(index + 1));
+            }
+        }
+        (current, None)
+    }
+
+    pub(super) fn report_join(
+        accum: &mut Accumulator,
+        child: usize,
+    ) -> Result<(), DiagnosticError> {
+        accum.diagnose_at(
+            child,
+            Level::Error,
+            "input dimensionality is incompatible with the previous transformations",
+        )
+    }
 }
 
 impl Validate for Sequence {
@@ -22,42 +52,9 @@ impl Validate for Sequence {
                 a.diagnose(Level::Error, "empty")?;
             }
             a.validate_iter(&self.transformations)?;
-            let mut cur: Option<usize> = None;
-            for (idx, t) in self.transformations.iter().enumerate() {
-                if let Some(d) = cur {
-                    if let Some(i) = t.input_ndim()
-                        && i != d
-                    {
-                        a.diagnose_at(
-                            idx,
-                            Level::Error,
-                            format_args!(
-                                "input dimensionality {i} does not match previous output {d}"
-                            ),
-                        )?;
-                    } else if let Some(o) = t.infer_output_ndim(d) {
-                        if t.check_ndim(d, o) == Some(false) {
-                            a.diagnose_at(
-                                idx,
-                                Level::Error,
-                                format_args!(
-                                    "transformation is not compatible with previous output dimensionality {d}"
-                                ),
-                            )?;
-                        }
-                    } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                        a.diagnose_at(
-                            idx,
-                            Level::Error,
-                            format_args!(
-                                "projectAxis drops more dimensions than previous output dimensionality {d}"
-                            ),
-                        )?;
-                    }
-                    cur = t.infer_output_ndim(d);
-                } else {
-                    cur = t.output_ndim();
-                }
+            let (_, conflict) = Self::compose(self.transformations.iter().map(|t| t.dimensions()));
+            if let Some(child) = conflict {
+                Self::report_join(a, child)?;
             }
             Ok(())
         })?;
@@ -66,81 +63,8 @@ impl Validate for Sequence {
 }
 
 impl TransformType for Sequence {
-    fn input_ndim(&self) -> Option<usize> {
-        let mut cur = None;
-        for t in self.transformations.iter().rev() {
-            cur = match cur {
-                Some(d) => t.infer_input_ndim(d),
-                None => t.input_ndim(),
-            };
-        }
-        cur
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        let mut cur = None;
-        for t in &self.transformations {
-            cur = match cur {
-                Some(d) => t.infer_output_ndim(d),
-                None => t.output_ndim(),
-            };
-        }
-        cur
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        let mut cur = Some(input);
-        for t in &self.transformations {
-            if let Some(d) = cur {
-                if let Some(i) = t.input_ndim()
-                    && i != d
-                {
-                    return Some(false);
-                }
-                let next = t.infer_output_ndim(d);
-                if let Some(o) = next {
-                    if t.check_ndim(d, o) == Some(false) {
-                        return Some(false);
-                    }
-                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                    return Some(false);
-                }
-                cur = next;
-            } else {
-                cur = t.output_ndim();
-            }
-        }
-        if let Some(final_out) = cur {
-            return Some(final_out == output);
-        }
-
-        let mut cur_back = Some(output);
-        for t in self.transformations.iter().rev() {
-            if let Some(d) = cur_back {
-                if let Some(o) = t.output_ndim()
-                    && o != d
-                {
-                    return Some(false);
-                }
-                let prev = t.infer_input_ndim(d);
-                if let Some(i) = prev {
-                    if t.check_ndim(i, d) == Some(false) {
-                        return Some(false);
-                    }
-                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                    return Some(false);
-                }
-                cur_back = prev;
-            } else {
-                cur_back = t.input_ndim();
-            }
-        }
-        if let Some(first_in) = cur_back
-            && first_in != input
-        {
-            return Some(false);
-        }
-        None
+    fn dimensions(&self) -> TransformDimensions {
+        Self::compose(self.transformations.iter().map(|t| t.dimensions())).0
     }
 }
 
@@ -153,10 +77,12 @@ pub struct Bijection {
     pub inverse: Box<SubTransform>,
 }
 
-fn opts_compatible(a: Option<usize>, b: Option<usize>) -> bool {
-    match (a, b) {
-        (Some(x), Some(y)) => x == y,
-        _ => true,
+impl Bijection {
+    pub(super) fn report_rank_conflict(accum: &mut Accumulator) -> Result<(), DiagnosticError> {
+        accum.diagnose(
+            Level::Error,
+            "forward and inverse transformations have no common input and output dimensionality",
+        )
     }
 }
 
@@ -164,28 +90,6 @@ impl Validate for Bijection {
     fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         accum.validate_member_at("forward", self.forward.as_ref())?;
         accum.validate_member_at("inverse", self.inverse.as_ref())?;
-        if !opts_compatible(self.forward.output_ndim(), self.inverse.input_ndim()) {
-            accum.diagnose_at(
-                "forward",
-                Level::Error,
-                format_args!(
-                    "output dimensionality {} does not match inverse input dimensionality {}",
-                    self.forward.output_ndim().unwrap_or_default(),
-                    self.inverse.input_ndim().unwrap_or_default()
-                ),
-            )?;
-        }
-        if !opts_compatible(self.inverse.output_ndim(), self.forward.input_ndim()) {
-            accum.diagnose_at(
-                "inverse",
-                Level::Error,
-                format_args!(
-                    "output dimensionality {} does not match forward input dimensionality {}",
-                    self.inverse.output_ndim().unwrap_or_default(),
-                    self.forward.input_ndim().unwrap_or_default()
-                ),
-            )?;
-        }
         if let (Some(fi), Some(io)) = (self.forward.input.as_ref(), self.inverse.output.as_ref())
             && fi != io
         {
@@ -200,39 +104,23 @@ impl Validate for Bijection {
                 a.diagnose(Level::Error, "inverse input does not match forward output")
             })?;
         }
-        if let (Some(i), Some(o)) = (self.input_ndim(), self.output_ndim())
-            && i != o
+        let forward = self.forward.dimensions();
+        let inverse = self.inverse.dimensions();
+        if forward.is_possible()
+            && inverse.is_possible()
+            && !forward.same_rank(inverse).is_possible()
         {
-            accum.diagnose(
-                Level::Error,
-                format_args!(
-                    "bijection input dimensionality {i} must equal output dimensionality {o}"
-                ),
-            )?;
+            Self::report_rank_conflict(accum)?;
         }
         Ok(())
     }
 }
 
 impl TransformType for Bijection {
-    fn input_ndim(&self) -> Option<usize> {
-        self.forward.input_ndim().or(self.inverse.output_ndim())
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        self.forward.output_ndim().or(self.inverse.input_ndim())
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        if input != output {
-            return Some(false);
-        }
-        if self.forward.check_ndim(input, output) == Some(false)
-            || self.inverse.check_ndim(output, input) == Some(false)
-        {
-            return Some(false);
-        }
-        Some(true)
+    fn dimensions(&self) -> TransformDimensions {
+        self.forward
+            .dimensions()
+            .same_rank(self.inverse.dimensions())
     }
 }
 
@@ -250,6 +138,12 @@ impl Validate for ByDimension {
                 a.diagnose(Level::Error, "empty")?;
             }
             a.validate_iter(&self.transformations)?;
+            if self.min_input_rank().is_none() {
+                a.diagnose(
+                    Level::Error,
+                    "input axis index is out of range for any input rank",
+                )?;
+            }
             let mut outputs = BTreeSet::default();
             for (idx, t) in self.transformations.iter().enumerate() {
                 for o in t.output_axes.iter() {
@@ -264,7 +158,7 @@ impl Validate for ByDimension {
                 }
             }
             if let Some(max) = outputs.last()
-                && *max + 1 != outputs.len()
+                && max.checked_add(1) != Some(outputs.len())
             {
                 a.diagnose(Level::Error, "output axes are not contiguous from 0")?;
             }
@@ -274,21 +168,52 @@ impl Validate for ByDimension {
     }
 }
 
-impl TransformType for ByDimension {
-    fn input_ndim(&self) -> Option<usize> {
-        self.transformations
-            .iter()
-            .flat_map(|s| s.input_axes.iter())
-            .max()
-            .map(|m| m + 1)
+impl ByDimension {
+    fn min_input_rank(&self) -> Option<usize> {
+        required_rank(
+            self.transformations
+                .iter()
+                .flat_map(|item| item.input_axes.iter().copied()),
+        )
     }
 
-    fn output_ndim(&self) -> Option<usize> {
-        self.transformations
+    pub(super) fn axis_dimensions(&self) -> TransformDimensions {
+        let Some(min_input) = self.min_input_rank() else {
+            return TransformDimensions::IMPOSSIBLE;
+        };
+        if self.transformations.is_empty() {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        let mut outputs = BTreeSet::new();
+        for axis in self
+            .transformations
             .iter()
-            .flat_map(|s| s.output_axes.iter())
-            .max()
-            .map(|m| m + 1)
+            .flat_map(|item| &item.output_axes)
+        {
+            if !outputs.insert(*axis) {
+                return TransformDimensions::IMPOSSIBLE;
+            }
+        }
+        let output = outputs.len();
+        if let Some(max) = outputs.last()
+            && max.checked_add(1) != Some(output)
+        {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        TransformDimensions::independent(min_input..=usize::MAX, output..=output)
+    }
+}
+
+impl TransformType for ByDimension {
+    fn dimensions(&self) -> TransformDimensions {
+        if self
+            .transformations
+            .iter()
+            .any(|item| !item.fits(&item.transformation.dimensions()))
+        {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        self.axis_dimensions()
     }
 }
 
@@ -304,46 +229,52 @@ pub struct ByDimensionItem {
     pub transformation: SubTransform,
 }
 
+impl ByDimensionItem {
+    pub(super) fn fits(&self, dimensions: &TransformDimensions) -> bool {
+        dimensions.is_compatible(Some(self.input_axes.len()), Some(self.output_axes.len()))
+    }
+
+    pub(super) fn report_rank_conflict(
+        &self,
+        accum: &mut Accumulator,
+        dimensions: &TransformDimensions,
+    ) -> Result<(), DiagnosticError> {
+        let input = self.input_axes.len();
+        let output = self.output_axes.len();
+        let mut endpoints_match = true;
+        for (key, count, allowed) in [
+            ("inputAxes", input, dimensions.input_range()),
+            ("outputAxes", output, dimensions.output_range()),
+        ] {
+            if let Some(allowed) = allowed
+                && !allowed.contains(&count)
+            {
+                endpoints_match = false;
+                accum.diagnose_at(
+                    key,
+                    Level::Error,
+                    format_args!("length {count} is outside the permitted rank range {allowed:?}"),
+                )?;
+            }
+        }
+        if endpoints_match {
+            accum.diagnose(
+                Level::Error,
+                format_args!("transformation is not compatible with {input} input axes and {output} output axes"),
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl Validate for ByDimensionItem {
     fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         accum.validate_member_at("transformation", &self.transformation)?;
         unique_indices(accum, "inputAxes", &self.input_axes)?;
         unique_indices(accum, "outputAxes", &self.output_axes)?;
-        let mut matched = true;
-        if let Some(n) = self.transformation.input_ndim()
-            && n != self.input_axes.len()
-        {
-            matched = false;
-            accum.diagnose_at(
-                "inputAxes",
-                Level::Error,
-                format_args!("length does not match transformation input dimensionality {n}"),
-            )?;
-        }
-        if let Some(n) = self.transformation.output_ndim()
-            && n != self.output_axes.len()
-        {
-            matched = false;
-            accum.diagnose_at(
-                "outputAxes",
-                Level::Error,
-                format_args!("length does not match transformation output dimensionality {n}"),
-            )?;
-        }
-        if matched
-            && self
-                .transformation
-                .check_ndim(self.input_axes.len(), self.output_axes.len())
-                == Some(false)
-        {
-            accum.diagnose(
-                Level::Error,
-                format_args!(
-                    "transformation is not compatible with {} input axes and {} output axes",
-                    self.input_axes.len(),
-                    self.output_axes.len()
-                ),
-            )?;
+        let dimensions = self.transformation.dimensions();
+        if dimensions.is_possible() && !self.fits(&dimensions) {
+            self.report_rank_conflict(accum, &dimensions)?;
         }
         Ok(())
     }
@@ -351,9 +282,88 @@ impl Validate for ByDimensionItem {
 
 #[cfg(test)]
 mod tests {
-    use crate::v0_6::Scene;
+    use crate::v0_6::{Scene, Transform};
 
     use super::*;
+
+    #[test]
+    fn by_dimension_allows_dropping_trailing_input_axis() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "z", "type": "space"},
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 1],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        scene.validate().unwrap();
+        let dimensions = scene.coordinate_transformations[0].dimensions();
+        assert_eq!(dimensions.input_range(), Some(2..=usize::MAX));
+        assert_eq!(dimensions.output_range(), Some(2..=2));
+        assert_eq!(dimensions.exact_input(), None);
+    }
+
+    #[test]
+    fn by_dimension_checks_input_when_output_is_external() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b", "path": "other"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 2],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(error.contains("input rank is incompatible"), "{error}");
+    }
 
     #[test]
     fn sequence_propagates_ndim_across_identity_and_project_axis() {
@@ -405,8 +415,8 @@ mod tests {
         )
         .unwrap();
         valid_proj.validate().unwrap();
-        assert_eq!(valid_proj.input_ndim(), Some(2));
-        assert_eq!(valid_proj.output_ndim(), Some(3));
+        assert_eq!(valid_proj.dimensions().exact_input(), Some(2));
+        assert_eq!(valid_proj.dimensions().exact_output(), Some(3));
 
         let invalid_proj: Sequence = serde_json::from_str(
             r#"{
@@ -474,5 +484,109 @@ mod tests {
         )
         .unwrap();
         assert!(item.validate().is_err());
+    }
+
+    #[test]
+    fn spec_transform_examples() {
+        macro_rules! example {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/ome-zarr/specifications/0.6/examples/transformations/",
+                    $name,
+                    ".json"
+                ))
+            };
+        }
+        for (source, input, output) in [
+            (example!("byDimension1"), 2, 2),
+            (example!("byDimension2"), 4, 3),
+            (example!("projectAxis"), 2, 4),
+            (example!("projectAxis2"), 3, 3),
+            (example!("sequence"), 2, 2),
+            (example!("bijection"), 2, 2),
+        ] {
+            let scene: Scene = serde_json::from_str(source).unwrap();
+            scene.validate().unwrap();
+            let dimensions = scene.coordinate_transformations[0].dimensions();
+            assert!(dimensions.is_compatible(Some(input), Some(output)));
+        }
+        for source in [
+            example!("byDimensionInvalid1"),
+            example!("byDimensionInvalid2"),
+        ] {
+            let scene: Scene = serde_json::from_str(source).unwrap();
+            assert!(scene.validate().is_err());
+            assert_eq!(
+                scene.coordinate_transformations[0]
+                    .dimensions()
+                    .output_range(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn sequence_binds_local_rank_before_composing() {
+        let mut scene: Scene = serde_json::from_value(serde_json::json!({
+            "coordinateSystems": [
+                {"name": "input", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "middle", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "output", "axes": [{"name": "y"}, {"name": "x"}]}
+            ],
+            "coordinateTransformations": [{
+                "type": "sequence",
+                "input": {"name": "input"},
+                "output": {"name": "output"},
+                "transformations": [
+                    {"type": "coordinates", "path": "field", "output": {"name": "middle"}},
+                    {"type": "scale", "scale": [2, 3]}
+                ]
+            }]
+        }))
+        .unwrap();
+        scene.validate().unwrap();
+        let mut extra = scene.coordinate_systems[1].axes[0].clone();
+        extra.name = "z".into();
+        scene.coordinate_systems[1].axes.push(extra);
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("incompatible with the previous transformations"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn sequence_respects_intermediate_rank_even_when_offsets_cancel() {
+        let transform: Transform = serde_json::from_value(serde_json::json!({
+            "type": "sequence",
+            "transformations": [
+                {"type": "projectAxis", "createdOutputs": [0]},
+                {"type": "projectAxis", "droppedInputs": [0]}
+            ]
+        }))
+        .unwrap();
+        let dimensions = transform.dimensions();
+        assert_eq!(dimensions.input_range(), Some(0..=usize::MAX - 1));
+        assert_eq!(dimensions.output_range(), Some(0..=usize::MAX - 1));
+        assert!(!dimensions.is_compatible(Some(usize::MAX), Some(usize::MAX)));
+        assert!(dimensions.is_compatible(Some(usize::MAX - 1), Some(usize::MAX - 1)));
+    }
+
+    #[test]
+    fn unrepresentable_or_missing_axis_index() {
+        for (input, output) in [(usize::MAX, 0), (0, usize::MAX), (0, 1)] {
+            let transform: Transform = serde_json::from_value(serde_json::json!({
+                "type": "byDimension",
+                "transformations": [{
+                    "inputAxes": [input],
+                    "outputAxes": [output],
+                    "transformation": {"type": "identity"}
+                }]
+            }))
+            .unwrap();
+            assert!(transform.validate().is_err());
+            assert!(!transform.dimensions().is_compatible(None, None));
+        }
     }
 }
