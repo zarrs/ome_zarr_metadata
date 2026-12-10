@@ -554,7 +554,76 @@ pub trait TransformType: Into<Transform> + Validate {
 
     /// Check whether the transformation is valid for the given input and output dimensionalities.
     fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        Some(self.input_ndim()? == input && self.output_ndim()? == output)
+        if let Some(i) = self.input_ndim()
+            && i != input
+        {
+            return Some(false);
+        }
+        if let Some(o) = self.output_ndim()
+            && o != output
+        {
+            return Some(false);
+        }
+        match (self.input_ndim(), self.output_ndim()) {
+            (Some(_), Some(_)) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+impl Transform {
+    /// Infer the output dimensionality given a known input dimensionality, if determinable.
+    pub(super) fn infer_output_ndim(&self, input: usize) -> Option<usize> {
+        if let Some(o) = self.output_ndim() {
+            return Some(o);
+        }
+        match self {
+            Self::Identity(_) | Self::Displacements(_) | Self::Bijection(_) => Some(input),
+            Self::ProjectAxis(p) => {
+                if p.dropped_inputs.len() > input {
+                    return None;
+                }
+                (input + p.created_outputs.len()).checked_sub(p.dropped_inputs.len())
+            }
+            Self::Sequence(s) => {
+                let mut cur = Some(input);
+                for t in &s.transformations {
+                    cur = match cur {
+                        Some(d) => t.infer_output_ndim(d),
+                        None => t.output_ndim(),
+                    };
+                }
+                cur
+            }
+            _ => None,
+        }
+    }
+
+    /// Infer the input dimensionality given a known output dimensionality, if determinable.
+    pub(super) fn infer_input_ndim(&self, output: usize) -> Option<usize> {
+        if let Some(i) = self.input_ndim() {
+            return Some(i);
+        }
+        match self {
+            Self::Identity(_) | Self::Displacements(_) | Self::Bijection(_) => Some(output),
+            Self::ProjectAxis(p) => {
+                if p.created_outputs.len() > output {
+                    return None;
+                }
+                (output + p.dropped_inputs.len()).checked_sub(p.created_outputs.len())
+            }
+            Self::Sequence(s) => {
+                let mut cur = Some(output);
+                for t in s.transformations.iter().rev() {
+                    cur = match cur {
+                        Some(d) => t.infer_input_ndim(d),
+                        None => t.input_ndim(),
+                    };
+                }
+                cur
+            }
+            _ => None,
+        }
     }
 }
 

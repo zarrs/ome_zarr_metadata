@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 use super::dimension::unique_indices;
-use super::{SubTransform, TransformType};
+use super::{SubTransform, Transform, TransformType};
 
 /// `sequence` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -22,15 +22,41 @@ impl Validate for Sequence {
                 a.diagnose(Level::Error, "empty")?;
             }
             a.validate_iter(&self.transformations)?;
-            for (idx, pair) in self.transformations.windows(2).enumerate() {
-                if let (Some(o), Some(i)) = (pair[0].output_ndim(), pair[1].input_ndim())
-                    && o != i
-                {
-                    a.diagnose_at(
-                        idx + 1,
-                        Level::Error,
-                        format_args!("input dimensionality {i} does not match previous output {o}"),
-                    )?;
+            let mut cur: Option<usize> = None;
+            for (idx, t) in self.transformations.iter().enumerate() {
+                if let Some(d) = cur {
+                    if let Some(i) = t.input_ndim()
+                        && i != d
+                    {
+                        a.diagnose_at(
+                            idx,
+                            Level::Error,
+                            format_args!(
+                                "input dimensionality {i} does not match previous output {d}"
+                            ),
+                        )?;
+                    } else if let Some(o) = t.infer_output_ndim(d) {
+                        if t.check_ndim(d, o) == Some(false) {
+                            a.diagnose_at(
+                                idx,
+                                Level::Error,
+                                format_args!(
+                                    "transformation is not compatible with previous output dimensionality {d}"
+                                ),
+                            )?;
+                        }
+                    } else if matches!(t.transform, Transform::ProjectAxis(_)) {
+                        a.diagnose_at(
+                            idx,
+                            Level::Error,
+                            format_args!(
+                                "projectAxis drops more dimensions than previous output dimensionality {d}"
+                            ),
+                        )?;
+                    }
+                    cur = t.infer_output_ndim(d);
+                } else {
+                    cur = t.output_ndim();
                 }
             }
             Ok(())
@@ -41,11 +67,80 @@ impl Validate for Sequence {
 
 impl TransformType for Sequence {
     fn input_ndim(&self) -> Option<usize> {
-        self.transformations.first().and_then(|t| t.input_ndim())
+        let mut cur = None;
+        for t in self.transformations.iter().rev() {
+            cur = match cur {
+                Some(d) => t.infer_input_ndim(d),
+                None => t.input_ndim(),
+            };
+        }
+        cur
     }
 
     fn output_ndim(&self) -> Option<usize> {
-        self.transformations.last().and_then(|t| t.output_ndim())
+        let mut cur = None;
+        for t in &self.transformations {
+            cur = match cur {
+                Some(d) => t.infer_output_ndim(d),
+                None => t.output_ndim(),
+            };
+        }
+        cur
+    }
+
+    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
+        let mut cur = Some(input);
+        for t in &self.transformations {
+            if let Some(d) = cur {
+                if let Some(i) = t.input_ndim()
+                    && i != d
+                {
+                    return Some(false);
+                }
+                let next = t.infer_output_ndim(d);
+                if let Some(o) = next {
+                    if t.check_ndim(d, o) == Some(false) {
+                        return Some(false);
+                    }
+                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
+                    return Some(false);
+                }
+                cur = next;
+            } else {
+                cur = t.output_ndim();
+            }
+        }
+        if let Some(final_out) = cur {
+            return Some(final_out == output);
+        }
+
+        let mut cur_back = Some(output);
+        for t in self.transformations.iter().rev() {
+            if let Some(d) = cur_back {
+                if let Some(o) = t.output_ndim()
+                    && o != d
+                {
+                    return Some(false);
+                }
+                let prev = t.infer_input_ndim(d);
+                if let Some(i) = prev {
+                    if t.check_ndim(i, d) == Some(false) {
+                        return Some(false);
+                    }
+                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
+                    return Some(false);
+                }
+                cur_back = prev;
+            } else {
+                cur_back = t.input_ndim();
+            }
+        }
+        if let Some(first_in) = cur_back
+            && first_in != input
+        {
+            return Some(false);
+        }
+        None
     }
 }
 
@@ -105,6 +200,16 @@ impl Validate for Bijection {
                 a.diagnose(Level::Error, "inverse input does not match forward output")
             })?;
         }
+        if let (Some(i), Some(o)) = (self.input_ndim(), self.output_ndim())
+            && i != o
+        {
+            accum.diagnose(
+                Level::Error,
+                format_args!(
+                    "bijection input dimensionality {i} must equal output dimensionality {o}"
+                ),
+            )?;
+        }
         Ok(())
     }
 }
@@ -116,6 +221,18 @@ impl TransformType for Bijection {
 
     fn output_ndim(&self) -> Option<usize> {
         self.forward.output_ndim().or(self.inverse.input_ndim())
+    }
+
+    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
+        if input != output {
+            return Some(false);
+        }
+        if self.forward.check_ndim(input, output) == Some(false)
+            || self.inverse.check_ndim(output, input) == Some(false)
+        {
+            return Some(false);
+        }
+        Some(true)
     }
 }
 
@@ -192,9 +309,11 @@ impl Validate for ByDimensionItem {
         accum.validate_member_at("transformation", &self.transformation)?;
         unique_indices(accum, "inputAxes", &self.input_axes)?;
         unique_indices(accum, "outputAxes", &self.output_axes)?;
+        let mut matched = true;
         if let Some(n) = self.transformation.input_ndim()
             && n != self.input_axes.len()
         {
+            matched = false;
             accum.diagnose_at(
                 "inputAxes",
                 Level::Error,
@@ -204,12 +323,156 @@ impl Validate for ByDimensionItem {
         if let Some(n) = self.transformation.output_ndim()
             && n != self.output_axes.len()
         {
+            matched = false;
             accum.diagnose_at(
                 "outputAxes",
                 Level::Error,
                 format_args!("length does not match transformation output dimensionality {n}"),
             )?;
         }
+        if matched
+            && self
+                .transformation
+                .check_ndim(self.input_axes.len(), self.output_axes.len())
+                == Some(false)
+        {
+            accum.diagnose(
+                Level::Error,
+                format_args!(
+                    "transformation is not compatible with {} input axes and {} output axes",
+                    self.input_axes.len(),
+                    self.output_axes.len()
+                ),
+            )?;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::v0_6::Scene;
+
+    use super::*;
+
+    #[test]
+    fn sequence_propagates_ndim_across_identity_and_project_axis() {
+        // [Identity, Scale(3D)] on 2D -> 2D must fail
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "a", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]},
+                    {"name": "b", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "sequence",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "transformations": [
+                            {"type": "identity"},
+                            {"type": "scale", "scale": [1, 2, 3]}
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(scene.validate().is_err());
+
+        // [Scale(2D), Identity, Translation(3D)] must fail
+        let seq: Sequence = serde_json::from_str(
+            r#"{
+                "transformations": [
+                    {"type": "scale", "scale": [1, 2]},
+                    {"type": "identity"},
+                    {"type": "translation", "translation": [1, 2, 3]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(seq.validate().is_err());
+
+        // [Scale(2D), ProjectAxis(+1), Translation(3D)] is valid; Translation(2D) fails
+        let valid_proj: Sequence = serde_json::from_str(
+            r#"{
+                "transformations": [
+                    {"type": "scale", "scale": [1, 2]},
+                    {"type": "projectAxis", "createdOutputs": [0]},
+                    {"type": "translation", "translation": [1, 2, 3]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        valid_proj.validate().unwrap();
+        assert_eq!(valid_proj.input_ndim(), Some(2));
+        assert_eq!(valid_proj.output_ndim(), Some(3));
+
+        let invalid_proj: Sequence = serde_json::from_str(
+            r#"{
+                "transformations": [
+                    {"type": "scale", "scale": [1, 2]},
+                    {"type": "projectAxis", "createdOutputs": [0]},
+                    {"type": "translation", "translation": [1, 2]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(invalid_proj.validate().is_err());
+    }
+
+    #[test]
+    fn bijection_and_displacements_require_equal_ndim() {
+        let bij_scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "a", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]},
+                    {"name": "b", "axes": [{"name": "z", "type": "space"}, {"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "bijection",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "forward": {"type": "coordinates", "path": "fwd"},
+                        "inverse": {"type": "coordinates", "path": "inv"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(bij_scene.validate().is_err());
+
+        let disp_scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {"name": "a", "axes": [{"name": "y", "type": "space"}, {"name": "x", "type": "space"}]},
+                    {"name": "b", "axes": [{"name": "z", "type": "space"}, {"name": "y", "type": "space"}, {"name": "x", "type": "space"}]}
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "displacements",
+                        "path": "dfield",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"}
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(disp_scene.validate().is_err());
+    }
+
+    #[test]
+    fn by_dimension_item_checks_identity_ndim() {
+        let item: ByDimensionItem = serde_json::from_str(
+            r#"{
+                "inputAxes": [0, 1],
+                "outputAxes": [0],
+                "transformation": {"type": "identity"}
+            }"#,
+        )
+        .unwrap();
+        assert!(item.validate().is_err());
     }
 }
