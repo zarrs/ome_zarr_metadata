@@ -198,6 +198,10 @@ fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticEr
 }
 
 /// Validate the rank and axis ordering required for multiscale images.
+///
+/// The JSON schema also permits systems with only `array` axes.
+/// The prose is normative over it, and requires 2-3 `space` axes with at most one `time` axis and one
+/// `channel`, custom or untyped axis.
 pub(crate) fn validate_multiscale_axes(
     accum: &mut Accumulator,
     axes: &[Axis],
@@ -224,6 +228,13 @@ pub(crate) fn validate_multiscale_axes(
                     )?;
                 }
             }
+            Some(AxisType::Array) => {
+                accum.diagnose_at(
+                    idx,
+                    Level::Error,
+                    "array axes are not permitted in multiscales",
+                )?;
+            }
             Some(AxisType::Time) => {
                 if idx != 0 {
                     accum.diagnose_at(idx, Level::Error, "unexpected time axis")?;
@@ -233,7 +244,6 @@ pub(crate) fn validate_multiscale_axes(
             | Some(AxisType::Channel)
             | Some(AxisType::Coordinate)
             | Some(AxisType::Displacement)
-            | Some(AxisType::Array)
             | Some(AxisType::Custom(_)) => {
                 if seen_channel_custom || n_space > 0 {
                     accum.diagnose_at(
@@ -364,5 +374,45 @@ mod tests {
         let err = strict.validate(scene).unwrap_err();
         assert_eq!(err.len(), 2, "{err}");
         assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn array_coordinate_systems() {
+        for types in [
+            &["array"][..],
+            &["array", "array"],
+            &["array", "array", "array", "array", "array"],
+            &["array", "space", "space"],
+            &["array", "array", "space", "space"],
+        ] {
+            let axes: Vec<_> = types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| serde_json::json!({"name": format!("d{i}"), "type": t}))
+                .collect();
+            let system: CoordinateSystem =
+                serde_json::from_value(serde_json::json!({"name": "a", "axes": axes})).unwrap();
+            system.validate().unwrap();
+
+            let image: crate::v0_6::MultiscaleImage = serde_json::from_value(serde_json::json!({
+                "coordinateSystems": [system],
+                "datasets": [{
+                    "path": "s0",
+                    "coordinateTransformations": [{
+                        "type": "identity",
+                        "input": {"path": "s0"},
+                        "output": {"name": "a"}
+                    }]
+                }]
+            }))
+            .unwrap();
+            let err = image.validate().unwrap_err().to_string();
+            let n_array = types.iter().filter(|t| **t == "array").count();
+            assert_eq!(
+                err.matches("array axes are not permitted").count(),
+                n_array,
+                "{err}"
+            );
+        }
     }
 }
