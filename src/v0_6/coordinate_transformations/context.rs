@@ -162,6 +162,48 @@ impl<'a> LocalDimensions<'a> {
     }
 }
 
+/// Visit every reference nested in `transform`, with the reference it is linked to.
+///
+/// Children of a `sequence` or `bijection` map between the parent's endpoints, so their references are
+/// all linked to `anchor`.
+/// A `byDimension` child acts on a subset of axes, so its references are linked to each other but not
+/// to the parent's.
+/// If there is no `anchor`, the first reference visited becomes the anchor and is linked to itself.
+pub(super) fn visit_nested_references<'a>(
+    transform: &'a Transform,
+    anchor: &mut Option<&'a CoordinateSystemRef>,
+    visit: &mut impl FnMut(&'a CoordinateSystemRef, &'a CoordinateSystemRef),
+) {
+    match transform {
+        Transform::Sequence(sequence) => {
+            for child in &sequence.transformations {
+                visit_child_references(child, anchor, visit);
+            }
+        }
+        Transform::Bijection(bijection) => {
+            visit_child_references(&bijection.forward, anchor, visit);
+            visit_child_references(&bijection.inverse, anchor, visit);
+        }
+        Transform::ByDimension(by_dimension) => {
+            for item in &by_dimension.transformations {
+                visit_child_references(&item.transformation, &mut None, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_child_references<'a>(
+    child: &'a SubTransform,
+    anchor: &mut Option<&'a CoordinateSystemRef>,
+    visit: &mut impl FnMut(&'a CoordinateSystemRef, &'a CoordinateSystemRef),
+) {
+    for reference in child.input.iter().chain(&child.output) {
+        visit(reference, anchor.get_or_insert(reference));
+    }
+    visit_nested_references(&child.transform, anchor, visit);
+}
+
 /// An endpoint that a child takes from its context, and the error if it declares a different one.
 type InheritedRef<'a> = (Option<&'a CoordinateSystemRef>, &'static str);
 

@@ -319,16 +319,28 @@ fn validate_graph_connectedness<'a>(
             .or_default();
     }
 
-    for ct in transforms {
-        for r in [&ct.input, &ct.output] {
-            if let Some(p) = r.path.as_deref() {
-                by_path.entry(p).or_default().push(r.kind());
-            }
+    let mut new_neighbors = |kind| {
+        if let CoordinateSystemRefKind::Descendant { path, .. }
+        | CoordinateSystemRefKind::Array { path } = kind
+        {
+            by_path.entry(path).or_default().push(kind);
         }
-        let input = ct.input.kind();
-        let output = ct.output.kind();
-        adj.entry(input).or_default().push(output);
-        adj.entry(output).or_default().push(input);
+        Vec::new()
+    };
+
+    let mut connect = |reference: &'a CoordinateSystemRef, linked: &'a CoordinateSystemRef| {
+        // `linked` is `reference` itself, or has already been visited.
+        let (kind, linked) = (reference.kind(), linked.kind());
+        adj.entry(kind)
+            .or_insert_with(|| new_neighbors(kind))
+            .push(linked);
+        adj.entry(linked).or_default().push(kind);
+    };
+
+    for ct in transforms {
+        connect(&ct.input, &ct.input);
+        connect(&ct.output, &ct.input);
+        context::visit_nested_references(&ct.transform, &mut Some(&ct.input), &mut connect);
     }
 
     for group_nodes in by_path.values() {
@@ -640,6 +652,46 @@ mod tests {
             let error = sequence_error(invalid).unwrap();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn by_dimension_children_do_not_connect_the_graph() {
+        use crate::v0_6::Scene;
+
+        let mut scene: Scene = serde_json::from_value(serde_json::json!({
+            "coordinateSystems": [
+                {"name": "a", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "b", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "line", "axes": [{"name": "x"}]}
+            ],
+            "coordinateTransformations": [{
+                "type": "byDimension",
+                "input": {"name": "a"},
+                "output": {"name": "b"},
+                "transformations": [
+                    {"inputAxes": [0], "outputAxes": [0],
+                     "transformation": {"type": "scale", "scale": [2], "input": {"name": "line"}}},
+                    {"inputAxes": [1], "outputAxes": [1],
+                     "transformation": {"type": "identity"}}
+                ]
+            }]
+        }))
+        .unwrap();
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(error.contains("not connected"), "{error}");
+
+        // A named input gives the rank of the child, so it cannot be the full parent system.
+        scene.coordinate_systems.pop();
+        let Transform::ByDimension(by_dimension) =
+            &mut scene.coordinate_transformations[0].transform
+        else {
+            panic!("expected byDimension");
+        };
+        by_dimension.transformations[0].transformation.input =
+            Some(CoordinateSystemRef::from_name("a"));
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(error.contains("rank is incompatible"), "{error}");
+        assert!(!error.contains("not connected"), "{error}");
     }
 
     #[test]

@@ -528,6 +528,36 @@ mod tests {
     }
 
     #[test]
+    fn sequence_binds_local_rank_before_composing() {
+        let mut scene: Scene = serde_json::from_value(serde_json::json!({
+            "coordinateSystems": [
+                {"name": "input", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "middle", "axes": [{"name": "y"}, {"name": "x"}]},
+                {"name": "output", "axes": [{"name": "y"}, {"name": "x"}]}
+            ],
+            "coordinateTransformations": [{
+                "type": "sequence",
+                "input": {"name": "input"},
+                "output": {"name": "output"},
+                "transformations": [
+                    {"type": "coordinates", "path": "field", "output": {"name": "middle"}},
+                    {"type": "scale", "scale": [2, 3]}
+                ]
+            }]
+        }))
+        .unwrap();
+        scene.validate().unwrap();
+        let mut extra = scene.coordinate_systems[1].axes[0].clone();
+        extra.name = "z".into();
+        scene.coordinate_systems[1].axes.push(extra);
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("incompatible with the previous transformations"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn sequence_respects_intermediate_rank_even_when_offsets_cancel() {
         let transform: Transform = serde_json::from_value(serde_json::json!({
             "type": "sequence",
