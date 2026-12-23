@@ -12,7 +12,9 @@ use crate::{Error, MaybeNDim, NDim};
 
 pub use crate::v0_5::MultiscaleImageMetadata;
 
-use super::coordinate_systems::{find_system, validate_coordinate_systems};
+use super::coordinate_systems::{
+    find_system, validate_coordinate_systems, validate_multiscale_axes,
+};
 use super::coordinate_transformations::{convert_prev_transforms, require_named_io};
 use super::{CoordinateSystem, CoordinateSystemRef, CoordinateTransform, SubTransform, Transform};
 
@@ -84,6 +86,11 @@ impl Validate for MultiscaleImage {
                 a.diagnose(Level::Error, "empty")?;
             }
             validate_coordinate_systems(a, &self.coordinate_systems)?;
+            for (i, system) in self.coordinate_systems.iter().enumerate() {
+                a.with_keys(&[i.into(), "axes".into()], |a| {
+                    validate_multiscale_axes(a, &system.axes)
+                })?;
+            }
             Ok(())
         })?;
 

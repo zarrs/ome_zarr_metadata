@@ -176,12 +176,32 @@ impl Validate for CoordinateSystem {
     }
 }
 
-/// Validate the axes of a coordinate system.
-///
-/// - each axis is internally valid
-/// - axis names are unique
-/// - axes are in order ?time, ?, ?space, space, space
-pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticError> {
+fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), DiagnosticError> {
+    if axes.is_empty() {
+        // Only the JSON schema requires an axis, and the prose is normative over it.
+        accum.diagnose(Level::Warning, "empty")?;
+    }
+    let mut names = BTreeSet::new();
+    for (idx, axis) in axes.iter().enumerate() {
+        accum.with_key(idx, |a| {
+            axis.validate_inner(a)?;
+            if !names.insert(axis.name.as_str()) {
+                a.diagnose(
+                    Level::Error,
+                    format_args!("duplicate axis name '{}'", axis.name),
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Validate the rank and axis ordering required for multiscale images.
+pub(crate) fn validate_multiscale_axes(
+    accum: &mut Accumulator,
+    axes: &[Axis],
+) -> Result<(), DiagnosticError> {
     if axes.len() < 2 || axes.len() > 5 {
         accum.diagnose(
             Level::Error,
@@ -189,22 +209,10 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
         )?;
     }
 
-    let mut done_time = false;
-    let mut done_channel_custom = false;
+    let mut seen_channel_custom = false;
     let mut n_space = 0;
-    let mut names: BTreeSet<&str> = BTreeSet::default();
 
     for (idx, ax) in axes.iter().enumerate() {
-        accum.with_key(idx, |a| {
-            ax.validate_inner(a)?;
-            if !names.insert(ax.name.as_str()) {
-                a.diagnose(
-                    Level::Error,
-                    format_args!("duplicate axis name '{}'", ax.name),
-                )?;
-            }
-            Ok(())
-        })?;
         match ax.r#type {
             Some(AxisType::Space) => {
                 n_space += 1;
@@ -215,14 +223,11 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
                         format_args!("at least {n_space} space axes, should be max 3"),
                     )?;
                 }
-                done_time = true;
-                done_channel_custom = true;
             }
             Some(AxisType::Time) => {
-                if done_time || done_channel_custom || n_space > 0 {
+                if idx != 0 {
                     accum.diagnose_at(idx, Level::Error, "unexpected time axis")?;
                 }
-                done_time = true;
             }
             None
             | Some(AxisType::Channel)
@@ -230,15 +235,14 @@ pub(crate) fn valid_axes(accum: &mut Accumulator, axes: &[Axis]) -> Result<(), D
             | Some(AxisType::Displacement)
             | Some(AxisType::Array)
             | Some(AxisType::Custom(_)) => {
-                if done_channel_custom || n_space > 0 {
+                if seen_channel_custom || n_space > 0 {
                     accum.diagnose_at(
                         idx,
                         Level::Error,
                         "unexpected channel/custom/unknown axis",
                     )?;
                 }
-                done_channel_custom = true;
-                done_time = true;
+                seen_channel_custom = true;
             }
         }
     }
@@ -344,5 +348,21 @@ mod tests {
         let err = strict.validate(ax).unwrap_err();
         assert_eq!(err.len(), 1, "{err}");
         assert!(err.to_string().contains("space unit"), "{err}");
+    }
+
+    #[test]
+    fn empty_axes_warn() {
+        let strict = strict_warning_validator();
+        let scene: crate::v0_6::Scene = serde_json::from_value(serde_json::json!({
+            "coordinateSystems": [{"name": "a", "axes": []}, {"name": "b", "axes": []}],
+            "coordinateTransformations": [
+                {"type": "identity", "input": {"name": "a"}, "output": {"name": "b"}}
+            ]
+        }))
+        .unwrap();
+        scene.validate().unwrap();
+        let err = strict.validate(scene).unwrap_err();
+        assert_eq!(err.len(), 2, "{err}");
+        assert!(err.to_string().contains("empty"), "{err}");
     }
 }
