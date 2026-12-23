@@ -178,10 +178,12 @@ impl Validate for CoordinateTransform {
         accum.validate_member_at("input", &self.input)?;
         accum.validate_member_at("output", &self.output)?;
         self.transform.validate_inner(accum)?;
-        if let Transform::Bijection(b) = &self.transform {
-            validate_bijection_io(accum, Some(&self.input), Some(&self.output), b)?;
-        }
-        Ok(())
+        context::validate_nested_references(
+            accum,
+            &self.transform,
+            Some(&self.input),
+            Some(&self.output),
+        )
     }
 }
 
@@ -244,58 +246,9 @@ impl Validate for SubTransform {
         if let Some(output) = self.output.as_ref() {
             accum.validate_member_at("output", output)?;
         }
-        self.transform.validate_inner(accum)?;
-        if let Transform::Bijection(b) = &self.transform {
-            validate_bijection_io(accum, self.input.as_ref(), self.output.as_ref(), b)?;
-        }
-        Ok(())
+        // Consistency of nested references is checked from the top-level `CoordinateTransform`.
+        self.transform.validate_inner(accum)
     }
-}
-
-fn validate_bijection_io(
-    accum: &mut Accumulator,
-    parent_input: Option<&CoordinateSystemRef>,
-    parent_output: Option<&CoordinateSystemRef>,
-    bijection: &Bijection,
-) -> Result<(), DiagnosticError> {
-    if let (Some(expected), Some(actual)) = (parent_input, bijection.forward.input.as_ref())
-        && actual != expected
-    {
-        accum.with_keys(&["forward".into(), "input".into()], |a| {
-            a.diagnose(Level::Error, "forward input does not match bijection input")
-        })?;
-    }
-    if let (Some(expected), Some(actual)) = (parent_output, bijection.forward.output.as_ref())
-        && actual != expected
-    {
-        accum.with_keys(&["forward".into(), "output".into()], |a| {
-            a.diagnose(
-                Level::Error,
-                "forward output does not match bijection output",
-            )
-        })?;
-    }
-    if let (Some(expected), Some(actual)) = (parent_output, bijection.inverse.input.as_ref())
-        && actual != expected
-    {
-        accum.with_keys(&["inverse".into(), "input".into()], |a| {
-            a.diagnose(
-                Level::Error,
-                "inverse input does not match bijection output",
-            )
-        })?;
-    }
-    if let (Some(expected), Some(actual)) = (parent_input, bijection.inverse.output.as_ref())
-        && actual != expected
-    {
-        accum.with_keys(&["inverse".into(), "output".into()], |a| {
-            a.diagnose(
-                Level::Error,
-                "inverse output does not match bijection input",
-            )
-        })?;
-    }
-    Ok(())
 }
 
 /// Validate that a transformation's `input` and `output` both have `name`s.
@@ -624,6 +577,69 @@ mod tests {
         )
         .unwrap();
         connected_via_external.validate().unwrap();
+    }
+
+    fn sequence_error(transformations: serde_json::Value) -> Option<String> {
+        let ct: CoordinateTransform = serde_json::from_value(serde_json::json!({
+            "type": "sequence",
+            "input": {"name": "a"},
+            "output": {"name": "b"},
+            "transformations": transformations
+        }))
+        .unwrap();
+        ct.validate().err().map(|e| {
+            assert_eq!(e.len(), 1, "{e}");
+            e.to_string()
+        })
+    }
+
+    #[test]
+    fn sequence_references_must_agree() {
+        use serde_json::json;
+
+        for valid in [
+            json!([{"type": "identity", "input": {"name": "a"}, "output": {"name": "b"}}]),
+            json!([
+                {"type": "identity", "output": {"name": "m"}},
+                {"type": "identity", "input": {"name": "m"}}
+            ]),
+            json!([{"type": "bijection",
+                "forward": {"type": "identity", "input": {"name": "a"}},
+                "inverse": {"type": "identity", "output": {"name": "a"}}}]),
+        ] {
+            assert_eq!(sequence_error(valid), None);
+        }
+
+        let sequence = |children| json!({"type": "sequence", "transformations": children});
+        let from_c = json!([{"type": "identity", "input": {"name": "c"}}]);
+        let to_c = json!([{"type": "identity", "output": {"name": "c"}}]);
+        let to_m = json!([{"type": "identity", "output": {"name": "m"}}]);
+        for (invalid, message) in [
+            (from_c.clone(), "does not match sequence input"),
+            (to_c.clone(), "does not match sequence output"),
+            (
+                json!([sequence(from_c.clone())]),
+                "does not match sequence input",
+            ),
+            (
+                json!([to_m[0], from_c[0]]),
+                "does not match the output of the previous",
+            ),
+            // The join is declared only inside the nested sequences.
+            (
+                json!([sequence(to_m), sequence(from_c)]),
+                "does not match sequence input",
+            ),
+            (
+                json!([{"type": "bijection",
+                    "forward": {"type": "identity"},
+                    "inverse": {"type": "identity", "output": {"name": "c"}}}]),
+                "inverse output does not match bijection input",
+            ),
+        ] {
+            let error = sequence_error(invalid).unwrap();
+            assert!(error.contains(message), "{error}");
+        }
     }
 
     #[test]

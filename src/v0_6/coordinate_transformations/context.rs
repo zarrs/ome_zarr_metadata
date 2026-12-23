@@ -161,3 +161,136 @@ impl<'a> LocalDimensions<'a> {
         Ok(dimensions)
     }
 }
+
+/// An endpoint that a child takes from its context, and the error if it declares a different one.
+type InheritedRef<'a> = (Option<&'a CoordinateSystemRef>, &'static str);
+
+/// Validate that references declared by nested transforms agree with those implied by their context.
+///
+/// `input` and `output` are the endpoints of `transform`, where known.
+pub(super) fn validate_nested_references(
+    accum: &mut Accumulator,
+    transform: &Transform,
+    input: Option<&CoordinateSystemRef>,
+    output: Option<&CoordinateSystemRef>,
+) -> Result<(), DiagnosticError> {
+    match transform {
+        Transform::Sequence(sequence) => {
+            let children = &sequence.transformations;
+            let mut child_input = (input, "input does not match sequence input");
+            for (i, child) in children.iter().enumerate() {
+                let child_output = match children.get(i + 1) {
+                    Some(next) => declared_output(child).or_else(|| declared_input(next)),
+                    None => output,
+                };
+                accum.with_keys(&["transformations".into(), i.into()], |a| {
+                    // Only the last child's output can mismatch.
+                    // Other mismatches are reported on the input of the next child.
+                    validate_child_references(
+                        a,
+                        child,
+                        child_input,
+                        (child_output, "output does not match sequence output"),
+                    )
+                })?;
+                child_input = (
+                    child_output,
+                    "input does not match the output of the previous transformation",
+                );
+            }
+        }
+        Transform::Bijection(bijection) => {
+            accum.with_key("forward", |a| {
+                validate_child_references(
+                    a,
+                    &bijection.forward,
+                    (input, "forward input does not match bijection input"),
+                    (output, "forward output does not match bijection output"),
+                )
+            })?;
+            accum.with_key("inverse", |a| {
+                validate_child_references(
+                    a,
+                    &bijection.inverse,
+                    (output, "inverse input does not match bijection output"),
+                    (input, "inverse output does not match bijection input"),
+                )
+            })?;
+        }
+        Transform::ByDimension(by_dimension) => {
+            // Children act on subsets of axes, so they do not inherit the parent's endpoints.
+            for (i, item) in by_dimension.transformations.iter().enumerate() {
+                let child = &item.transformation;
+                accum.with_keys(
+                    &["transformations".into(), i.into(), "transformation".into()],
+                    |a| {
+                        validate_nested_references(
+                            a,
+                            &child.transform,
+                            child.input.as_ref(),
+                            child.output.as_ref(),
+                        )
+                    },
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_child_references(
+    accum: &mut Accumulator,
+    child: &SubTransform,
+    input: InheritedRef<'_>,
+    output: InheritedRef<'_>,
+) -> Result<(), DiagnosticError> {
+    for (key, declared, (inherited, message)) in [
+        ("input", child.input.as_ref(), input),
+        ("output", child.output.as_ref(), output),
+    ] {
+        if let (Some(declared), Some(inherited)) = (declared, inherited)
+            && declared != inherited
+        {
+            accum.diagnose_at(key, Level::Error, message)?;
+        }
+    }
+    validate_nested_references(
+        accum,
+        &child.transform,
+        child.input.as_ref().or(input.0),
+        child.output.as_ref().or(output.0),
+    )
+}
+
+/// The input declared by a transform, or else by the nested transform that is applied first.
+fn declared_input(transform: &SubTransform) -> Option<&CoordinateSystemRef> {
+    transform
+        .input
+        .as_ref()
+        .or_else(|| match &transform.transform {
+            Transform::Sequence(sequence) => {
+                sequence.transformations.first().and_then(declared_input)
+            }
+            Transform::Bijection(bijection) => {
+                declared_input(&bijection.forward).or_else(|| declared_output(&bijection.inverse))
+            }
+            _ => None,
+        })
+}
+
+/// The output declared by a transform, or else by the nested transform that is applied last.
+fn declared_output(transform: &SubTransform) -> Option<&CoordinateSystemRef> {
+    transform
+        .output
+        .as_ref()
+        .or_else(|| match &transform.transform {
+            Transform::Sequence(sequence) => {
+                sequence.transformations.last().and_then(declared_output)
+            }
+            Transform::Bijection(bijection) => {
+                declared_output(&bijection.forward).or_else(|| declared_input(&bijection.inverse))
+            }
+            _ => None,
+        })
+}
