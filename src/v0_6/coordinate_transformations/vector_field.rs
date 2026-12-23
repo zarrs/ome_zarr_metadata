@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
 
 /// Interpolation method for coordinate and displacement fields.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -88,12 +88,20 @@ field_transform_newtype!(
 );
 
 impl TransformType for Coordinates {
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::independent(0..=usize::MAX, 0..=usize::MAX)
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         None
     }
 }
 
 impl TransformType for Displacements {
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::linked(0, 0)
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         None
     }

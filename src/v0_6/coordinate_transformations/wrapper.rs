@@ -5,14 +5,33 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::dimension::unique_indices;
-use super::{SubTransform, Transform, TransformType};
+use super::dimension::{required_rank, unique_indices};
+use super::{SubTransform, Transform, TransformDimensions, TransformType};
 
 /// `sequence` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Sequence {
     /// Transformations to apply in order.
     pub transformations: Vec<SubTransform>,
+}
+
+impl Sequence {
+    pub(super) fn compose(
+        children: impl IntoIterator<Item = TransformDimensions>,
+    ) -> (TransformDimensions, Option<usize>) {
+        let mut children = children.into_iter();
+        let Some(mut current) = children.next() else {
+            return (TransformDimensions::IMPOSSIBLE, None);
+        };
+        for (index, next) in children.enumerate() {
+            let both_possible = current.is_possible() && next.is_possible();
+            current = current.then(next);
+            if !current.is_possible() {
+                return (current, both_possible.then_some(index + 1));
+            }
+        }
+        (current, None)
+    }
 }
 
 impl Validate for Sequence {
@@ -66,6 +85,10 @@ impl Validate for Sequence {
 }
 
 impl TransformType for Sequence {
+    fn dimensions(&self) -> TransformDimensions {
+        Self::compose(self.transformations.iter().map(|t| t.dimensions())).0
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         let mut cur = None;
         for t in self.transformations.iter().rev() {
@@ -215,6 +238,12 @@ impl Validate for Bijection {
 }
 
 impl TransformType for Bijection {
+    fn dimensions(&self) -> TransformDimensions {
+        self.forward
+            .dimensions()
+            .intersect_preserved_ranks(self.inverse.dimensions())
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         self.forward.input_ndim().or(self.inverse.output_ndim())
     }
@@ -274,7 +303,57 @@ impl Validate for ByDimension {
     }
 }
 
+impl ByDimension {
+    fn min_input_rank(&self) -> Option<usize> {
+        required_rank(
+            self.transformations
+                .iter()
+                .flat_map(|item| item.input_axes.iter().copied()),
+        )
+    }
+
+    pub(super) fn axis_dimensions(&self) -> TransformDimensions {
+        let Some(min_input) = self.min_input_rank() else {
+            return TransformDimensions::IMPOSSIBLE;
+        };
+        if self.transformations.is_empty() {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        let mut outputs = BTreeSet::new();
+        for axis in self
+            .transformations
+            .iter()
+            .flat_map(|item| &item.output_axes)
+        {
+            if !outputs.insert(*axis) {
+                return TransformDimensions::IMPOSSIBLE;
+            }
+        }
+        if !output_axes_are_contiguous(&outputs) {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        let output = outputs.len();
+        TransformDimensions::independent(min_input..=usize::MAX, output..=output)
+    }
+}
+
+fn output_axes_are_contiguous(axes: &BTreeSet<usize>) -> bool {
+    axes.last()
+        .is_none_or(|max| max.checked_add(1) == Some(axes.len()))
+}
+
 impl TransformType for ByDimension {
+    fn dimensions(&self) -> TransformDimensions {
+        if self
+            .transformations
+            .iter()
+            .any(|item| !item.fits(&item.transformation.dimensions()))
+        {
+            return TransformDimensions::IMPOSSIBLE;
+        }
+        self.axis_dimensions()
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         self.transformations
             .iter()
@@ -302,6 +381,12 @@ pub struct ByDimensionItem {
     pub output_axes: Vec<usize>,
     /// Transformation to apply.
     pub transformation: SubTransform,
+}
+
+impl ByDimensionItem {
+    pub(super) fn fits(&self, dimensions: &TransformDimensions) -> bool {
+        dimensions.is_compatible(Some(self.input_axes.len()), Some(self.output_axes.len()))
+    }
 }
 
 impl Validate for ByDimensionItem {
@@ -351,7 +436,7 @@ impl Validate for ByDimensionItem {
 
 #[cfg(test)]
 mod tests {
-    use crate::v0_6::Scene;
+    use crate::v0_6::{Scene, Transform};
 
     use super::*;
 
@@ -474,5 +559,22 @@ mod tests {
         )
         .unwrap();
         assert!(item.validate().is_err());
+    }
+
+    #[test]
+    fn sequence_respects_intermediate_rank_even_when_offsets_cancel() {
+        let transform: Transform = serde_json::from_value(serde_json::json!({
+            "type": "sequence",
+            "transformations": [
+                {"type": "projectAxis", "createdOutputs": [0]},
+                {"type": "projectAxis", "droppedInputs": [0]}
+            ]
+        }))
+        .unwrap();
+        let dimensions = transform.dimensions();
+        assert_eq!(dimensions.input_range(), Some(0..=usize::MAX - 1));
+        assert_eq!(dimensions.output_range(), Some(0..=usize::MAX - 1));
+        assert!(!dimensions.is_compatible(Some(usize::MAX), Some(usize::MAX)));
+        assert!(dimensions.is_compatible(Some(usize::MAX - 1), Some(usize::MAX - 1)));
     }
 }

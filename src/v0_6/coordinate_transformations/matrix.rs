@@ -5,7 +5,7 @@ use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 use crate::linalg::Matrix;
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
 
 /// `affine` transformation: either an inline matrix or a path to a zarr array.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -53,6 +53,16 @@ impl Validate for Affine {
 }
 
 impl TransformType for Affine {
+    fn dimensions(&self) -> TransformDimensions {
+        match self {
+            Affine::Inline { affine } => match affine.cols().checked_sub(1) {
+                Some(input) => TransformDimensions::fixed(input, affine.rows()),
+                None => TransformDimensions::IMPOSSIBLE,
+            },
+            Affine::Path { .. } => TransformDimensions::independent(0..=usize::MAX, 0..=usize::MAX),
+        }
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         match self {
             Affine::Inline { affine } => Some(affine.cols().saturating_sub(1)),
@@ -125,6 +135,16 @@ impl Validate for Rotation {
 }
 
 impl TransformType for Rotation {
+    fn dimensions(&self) -> TransformDimensions {
+        match self {
+            Rotation::Inline { rotation } if rotation.is_square() => {
+                TransformDimensions::fixed(rotation.rows(), rotation.cols())
+            }
+            Rotation::Inline { .. } => TransformDimensions::IMPOSSIBLE,
+            Rotation::Path { .. } => TransformDimensions::linked(0, 0),
+        }
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         match self {
             Rotation::Inline { rotation } => Some(rotation.rows()),

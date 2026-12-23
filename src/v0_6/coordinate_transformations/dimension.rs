@@ -5,7 +5,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
-use super::TransformType;
+use super::{TransformDimensions, TransformType};
+
+pub(super) fn required_rank(indices: impl Iterator<Item = usize>) -> Option<usize> {
+    match indices.max() {
+        Some(index) => index.checked_add(1),
+        None => Some(0),
+    }
+}
 
 pub(super) fn unique_indices(
     accum: &mut Accumulator,
@@ -53,6 +60,10 @@ impl Validate for MapAxis {
 }
 
 impl TransformType for MapAxis {
+    fn dimensions(&self) -> TransformDimensions {
+        TransformDimensions::fixed(self.map_axis.len(), self.map_axis.len())
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         Some(self.map_axis.len())
     }
@@ -85,6 +96,18 @@ impl Validate for ProjectAxis {
 }
 
 impl TransformType for ProjectAxis {
+    fn dimensions(&self) -> TransformDimensions {
+        let (Some(input_min), Some(output_min)) = (
+            required_rank(self.dropped_inputs.iter().copied()),
+            required_rank(self.created_outputs.iter().copied()),
+        ) else {
+            return TransformDimensions::IMPOSSIBLE;
+        };
+        TransformDimensions::linked(self.dropped_inputs.len(), self.created_outputs.len())
+            .restrict_input(input_min..=usize::MAX)
+            .restrict_output(output_min..=usize::MAX)
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         None
     }

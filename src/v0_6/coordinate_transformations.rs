@@ -10,12 +10,14 @@ use crate::v0_5 as prev;
 
 mod core;
 mod dimension;
+mod dimensions;
 mod matrix;
 mod vector_field;
 mod wrapper;
 
 pub use self::core::{Identity, Scale, Translation};
 pub use dimension::{MapAxis, ProjectAxis};
+pub use dimensions::TransformDimensions;
 pub use matrix::{Affine, Rotation};
 pub use vector_field::{Coordinates, Displacements, Interpolation};
 pub use wrapper::{Bijection, ByDimension, ByDimensionItem, Sequence};
@@ -150,6 +152,11 @@ pub struct CoordinateTransform {
 }
 
 impl CoordinateTransform {
+    /// Input and output rank constraints derived from the transform parameters.
+    pub fn dimensions(&self) -> TransformDimensions {
+        self.transform.dimensions()
+    }
+
     /// Input dimensionality, if it can be determined from the parameters.
     pub fn input_ndim(&self) -> Option<usize> {
         self.transform.input_ndim()
@@ -542,6 +549,9 @@ macro_rules! impl_from_variant {
 
 /// Common behaviour of the types wrapped by [`Transform`].
 pub trait TransformType: Into<Transform> + Validate {
+    /// Input and output rank constraints derived from the transform parameters.
+    fn dimensions(&self) -> TransformDimensions;
+
     /// Input dimensionality, if it can be determined from the parameters.
     fn input_ndim(&self) -> Option<usize>;
 
@@ -643,6 +653,10 @@ impl_from_variant!(
 );
 
 impl TransformType for Transform {
+    fn dimensions(&self) -> TransformDimensions {
+        dispatch_transform_type!(self, t => TransformType::dimensions(t))
+    }
+
     fn input_ndim(&self) -> Option<usize> {
         dispatch_transform_type!(self, t => TransformType::input_ndim(t))
     }
