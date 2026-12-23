@@ -128,13 +128,8 @@ impl TransformType for Scale {
 
 #[cfg(test)]
 mod tests {
-    use validatrix::{Policy, Validator};
-
     use super::*;
-
-    fn strict_warning_validator() -> Validator {
-        Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX))
-    }
+    use crate::util::strict_warning_validator;
 
     #[test]
     fn scale_positive_and_negative_valid() {

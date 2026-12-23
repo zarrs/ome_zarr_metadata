@@ -14,6 +14,14 @@ impl Validate for ValidNum {
     }
 }
 
+/// A validator that fails on warnings as well as errors.
+#[cfg(test)]
+pub(crate) fn strict_warning_validator() -> validatrix::Validator {
+    use validatrix::{Policy, Validator};
+
+    Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

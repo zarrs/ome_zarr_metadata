@@ -284,6 +284,7 @@ mod tests {
     use validatrix::{Policy, Validator};
 
     use super::*;
+    use crate::util::strict_warning_validator;
 
     #[test]
     fn no_duplicate_axis_diagnostics() {
@@ -310,7 +311,7 @@ mod tests {
 
     #[test]
     fn channel_axis_discrete_false_warns() {
-        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+        let strict = strict_warning_validator();
         let ax = Axis {
             name: "c".into(),
             r#type: Some(AxisType::Channel),
@@ -331,7 +332,7 @@ mod tests {
 
     #[test]
     fn axis_unit_mismatch_warns() {
-        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+        let strict = strict_warning_validator();
         let ax = Axis {
             name: "t".into(),
             r#type: Some(AxisType::Time),

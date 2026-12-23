@@ -501,9 +501,7 @@ mod tests {
 
     #[test]
     fn dataset_negative_scale_warns() {
-        use validatrix::{Policy, Validator};
-
-        let strict = Validator::new(Policy::new(Level::Warning, Level::Warning, Level::MAX));
+        let strict = crate::util::strict_warning_validator();
 
         let scale_ds: MultiscaleImageDataset = serde_json::from_str(
             r#"{
