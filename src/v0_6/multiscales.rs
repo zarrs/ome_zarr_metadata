@@ -213,7 +213,7 @@ impl MultiscaleImageDataset {
 
 impl MaybeNDim for MultiscaleImageDataset {
     fn maybe_ndim(&self) -> Option<usize> {
-        self.transform().and_then(|t| t.input_ndim())
+        self.transform().and_then(|t| t.dimensions().exact_input())
     }
 }
 

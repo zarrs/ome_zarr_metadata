@@ -91,22 +91,10 @@ impl TransformType for Coordinates {
     fn dimensions(&self) -> TransformDimensions {
         TransformDimensions::independent(0..=usize::MAX, 0..=usize::MAX)
     }
-
-    fn input_ndim(&self) -> Option<usize> {
-        None
-    }
 }
 
 impl TransformType for Displacements {
     fn dimensions(&self) -> TransformDimensions {
         TransformDimensions::linked(0, 0)
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        None
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        Some(input == output)
     }
 }

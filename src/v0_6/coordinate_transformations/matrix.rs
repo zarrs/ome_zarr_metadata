@@ -62,20 +62,6 @@ impl TransformType for Affine {
             Affine::Path { .. } => TransformDimensions::independent(0..=usize::MAX, 0..=usize::MAX),
         }
     }
-
-    fn input_ndim(&self) -> Option<usize> {
-        match self {
-            Affine::Inline { affine } => Some(affine.cols().saturating_sub(1)),
-            _ => None,
-        }
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        match self {
-            Affine::Inline { affine } => Some(affine.rows()),
-            _ => None,
-        }
-    }
 }
 
 /// `rotation` transformation: either an inline matrix or a path to a zarr array.
@@ -142,13 +128,6 @@ impl TransformType for Rotation {
             }
             Rotation::Inline { .. } => TransformDimensions::IMPOSSIBLE,
             Rotation::Path { .. } => TransformDimensions::linked(0, 0),
-        }
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        match self {
-            Rotation::Inline { rotation } => Some(rotation.rows()),
-            _ => None,
         }
     }
 }

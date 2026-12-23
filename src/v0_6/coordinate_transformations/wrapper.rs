@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 
 use super::dimension::{required_rank, unique_indices};
-use super::{SubTransform, Transform, TransformDimensions, TransformType};
+use super::{SubTransform, TransformDimensions, TransformType};
 
 /// `sequence` transformation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -66,83 +66,6 @@ impl TransformType for Sequence {
     fn dimensions(&self) -> TransformDimensions {
         Self::compose(self.transformations.iter().map(|t| t.dimensions())).0
     }
-
-    fn input_ndim(&self) -> Option<usize> {
-        let mut cur = None;
-        for t in self.transformations.iter().rev() {
-            cur = match cur {
-                Some(d) => t.infer_input_ndim(d),
-                None => t.input_ndim(),
-            };
-        }
-        cur
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        let mut cur = None;
-        for t in &self.transformations {
-            cur = match cur {
-                Some(d) => t.infer_output_ndim(d),
-                None => t.output_ndim(),
-            };
-        }
-        cur
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        let mut cur = Some(input);
-        for t in &self.transformations {
-            if let Some(d) = cur {
-                if let Some(i) = t.input_ndim()
-                    && i != d
-                {
-                    return Some(false);
-                }
-                let next = t.infer_output_ndim(d);
-                if let Some(o) = next {
-                    if t.check_ndim(d, o) == Some(false) {
-                        return Some(false);
-                    }
-                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                    return Some(false);
-                }
-                cur = next;
-            } else {
-                cur = t.output_ndim();
-            }
-        }
-        if let Some(final_out) = cur {
-            return Some(final_out == output);
-        }
-
-        let mut cur_back = Some(output);
-        for t in self.transformations.iter().rev() {
-            if let Some(d) = cur_back {
-                if let Some(o) = t.output_ndim()
-                    && o != d
-                {
-                    return Some(false);
-                }
-                let prev = t.infer_input_ndim(d);
-                if let Some(i) = prev {
-                    if t.check_ndim(i, d) == Some(false) {
-                        return Some(false);
-                    }
-                } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                    return Some(false);
-                }
-                cur_back = prev;
-            } else {
-                cur_back = t.input_ndim();
-            }
-        }
-        if let Some(first_in) = cur_back
-            && first_in != input
-        {
-            return Some(false);
-        }
-        None
-    }
 }
 
 /// `bijection` transformation.
@@ -198,26 +121,6 @@ impl TransformType for Bijection {
         self.forward
             .dimensions()
             .intersect_preserved_ranks(self.inverse.dimensions())
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        self.forward.input_ndim().or(self.inverse.output_ndim())
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        self.forward.output_ndim().or(self.inverse.input_ndim())
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        if input != output {
-            return Some(false);
-        }
-        if self.forward.check_ndim(input, output) == Some(false)
-            || self.inverse.check_ndim(output, input) == Some(false)
-        {
-            return Some(false);
-        }
-        Some(true)
     }
 }
 
@@ -312,22 +215,6 @@ impl TransformType for ByDimension {
             return TransformDimensions::IMPOSSIBLE;
         }
         self.axis_dimensions()
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        self.transformations
-            .iter()
-            .flat_map(|s| s.input_axes.iter())
-            .max()
-            .map(|m| m + 1)
-    }
-
-    fn output_ndim(&self) -> Option<usize> {
-        self.transformations
-            .iter()
-            .flat_map(|s| s.output_axes.iter())
-            .max()
-            .map(|m| m + 1)
     }
 }
 
@@ -529,8 +416,8 @@ mod tests {
         )
         .unwrap();
         valid_proj.validate().unwrap();
-        assert_eq!(valid_proj.input_ndim(), Some(2));
-        assert_eq!(valid_proj.output_ndim(), Some(3));
+        assert_eq!(valid_proj.dimensions().exact_input(), Some(2));
+        assert_eq!(valid_proj.dimensions().exact_output(), Some(3));
 
         let invalid_proj: Sequence = serde_json::from_str(
             r#"{

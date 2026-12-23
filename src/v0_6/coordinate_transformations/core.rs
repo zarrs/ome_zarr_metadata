@@ -20,14 +20,6 @@ impl TransformType for Identity {
     fn dimensions(&self) -> TransformDimensions {
         TransformDimensions::linked(0, 0)
     }
-
-    fn input_ndim(&self) -> Option<usize> {
-        None
-    }
-
-    fn check_ndim(&self, input: usize, output: usize) -> Option<bool> {
-        Some(input == output)
-    }
 }
 
 /// `translation` transformation.
@@ -74,10 +66,6 @@ impl From<Vec<f64>> for Translation {
 impl TransformType for Translation {
     fn dimensions(&self) -> TransformDimensions {
         TransformDimensions::fixed(self.translation.len(), self.translation.len())
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        Some(self.translation.len())
     }
 }
 
@@ -131,10 +119,6 @@ impl From<Vec<f64>> for Scale {
 impl TransformType for Scale {
     fn dimensions(&self) -> TransformDimensions {
         TransformDimensions::fixed(self.scale.len(), self.scale.len())
-    }
-
-    fn input_ndim(&self) -> Option<usize> {
-        Some(self.scale.len())
     }
 }
 
