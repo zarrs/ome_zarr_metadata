@@ -85,15 +85,8 @@ impl Validate for Rotation {
         match self {
             Rotation::Inline { rotation } => accum.with_key("rotation", |a| {
                 rotation.validate_inner(a)?;
-                if rotation.rows() < 2 {
-                    a.diagnose(
-                        Level::Error,
-                        format_args!(
-                            "rotation matrix must be at least 2x2; got {}x{}",
-                            rotation.rows(),
-                            rotation.cols()
-                        ),
-                    )?;
+                if rotation.rows() == 0 {
+                    a.diagnose(Level::Error, "empty")?;
                 }
                 if rotation.is_orthogonal(1e-6) {
                     let det = rotation
@@ -137,6 +130,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rotation_rank() {
+        let rotation: Rotation = serde_json::from_str(r#"{"rotation": [[1]]}"#).unwrap();
+        rotation.validate().unwrap();
+        assert_eq!(rotation.dimensions().exact_input(), Some(1));
+        assert_eq!(rotation.dimensions().exact_output(), Some(1));
+
+        let path: Rotation = serde_json::from_str(r#"{"path": "matrix"}"#).unwrap();
+        assert_eq!(path.dimensions().exact_input(), None);
+        assert!(path.dimensions().is_compatible(Some(3), Some(3)));
+        assert!(!path.dimensions().is_compatible(Some(3), Some(2)));
+    }
+
+    #[test]
     fn affine_rejects_one_column() {
         let a: Affine = serde_json::from_str(r#"{"affine": [[1], [2]]}"#).unwrap();
         assert!(a.validate().is_err());
@@ -151,8 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn rotation_rejects_1x1() {
-        let r: Rotation = serde_json::from_str(r#"{"rotation": [[1]]}"#).unwrap();
+    fn rotation_rejects_1d_reflection() {
+        let r: Rotation = serde_json::from_str(r#"{"rotation": [[-1]]}"#).unwrap();
         assert!(r.validate().is_err());
     }
 
