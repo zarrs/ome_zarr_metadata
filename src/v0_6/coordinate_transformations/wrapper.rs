@@ -401,6 +401,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn by_dimension_allows_dropping_trailing_input_axis() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "z", "type": "space"},
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 1],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        scene.validate().unwrap();
+        let dimensions = scene.coordinate_transformations[0].dimensions();
+        assert_eq!(dimensions.input_range(), Some(2..=usize::MAX));
+        assert_eq!(dimensions.output_range(), Some(2..=2));
+        assert_eq!(dimensions.exact_input(), None);
+    }
+
+    #[test]
+    fn by_dimension_checks_input_when_output_is_external() {
+        let scene: Scene = serde_json::from_str(
+            r#"{
+                "coordinateSystems": [
+                    {
+                        "name": "a",
+                        "axes": [
+                            {"name": "y", "type": "space"},
+                            {"name": "x", "type": "space"}
+                        ]
+                    }
+                ],
+                "coordinateTransformations": [
+                    {
+                        "type": "byDimension",
+                        "input": {"name": "a"},
+                        "output": {"name": "b", "path": "other"},
+                        "transformations": [
+                            {
+                                "transformation": {"type": "scale", "scale": [1, 1]},
+                                "inputAxes": [0, 2],
+                                "outputAxes": [0, 1]
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let error = scene.validate().unwrap_err().to_string();
+        assert!(error.contains("input rank is incompatible"), "{error}");
+    }
+
+    #[test]
     fn sequence_propagates_ndim_across_identity_and_project_axis() {
         // [Identity, Scale(3D)] on 2D -> 2D must fail
         let scene: Scene = serde_json::from_str(
@@ -519,6 +598,46 @@ mod tests {
         )
         .unwrap();
         assert!(item.validate().is_err());
+    }
+
+    #[test]
+    fn spec_transform_examples() {
+        macro_rules! example {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/ome-zarr/specifications/0.6/examples/transformations/",
+                    $name,
+                    ".json"
+                ))
+            };
+        }
+        for (source, input, output) in [
+            (example!("byDimension1"), 2, 2),
+            (example!("byDimension2"), 4, 3),
+            (example!("projectAxis"), 2, 4),
+            (example!("projectAxis2"), 3, 3),
+            (example!("sequence"), 2, 2),
+            (example!("bijection"), 2, 2),
+        ] {
+            let scene: Scene = serde_json::from_str(source).unwrap();
+            scene.validate().unwrap();
+            let dimensions = scene.coordinate_transformations[0].dimensions();
+            assert!(dimensions.is_compatible(Some(input), Some(output)));
+        }
+        for source in [
+            example!("byDimensionInvalid1"),
+            example!("byDimensionInvalid2"),
+        ] {
+            let scene: Scene = serde_json::from_str(source).unwrap();
+            assert!(scene.validate().is_err());
+            assert_eq!(
+                scene.coordinate_transformations[0]
+                    .dimensions()
+                    .output_range(),
+                None
+            );
+        }
     }
 
     #[test]

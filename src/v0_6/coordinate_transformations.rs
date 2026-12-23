@@ -8,6 +8,7 @@ use validatrix::{Accumulator, DiagnosticError, Level, Validate};
 use crate::Error;
 use crate::v0_5 as prev;
 
+mod context;
 mod core;
 mod dimension;
 mod dimensions;
@@ -322,17 +323,7 @@ pub(crate) fn require_named_io(
     Ok(())
 }
 
-/// Validate references from transformations to coordinate systems defined in the same document.
-///
-/// For each transformation whose `input` or `output` refers to a coordinate system
-/// by `name` only (i.e. without `path`), check that the system exists in `systems`.
-///
-/// If both systems are resolved, check the transformation's dimensionality against them
-/// with [`TransformType::check_ndim`].
-/// If only one is resolved, compare it with the transformation's dimensionality on that side,
-/// where that can be determined.
-///
-/// References with a `path` are not resolved, as they refer to other zarr nodes.
+/// Validate references and ranks for coordinate systems defined in the same document.
 /// Keys are relative to the transformations array.
 pub(crate) fn validate_local_transform_graph<'a, I>(
     accum: &mut Accumulator,
@@ -342,56 +333,26 @@ pub(crate) fn validate_local_transform_graph<'a, I>(
 where
     I: Iterator<Item = &'a CoordinateTransform>,
 {
-    use crate::NDim;
-
     validate_graph_connectedness(accum, systems, transforms())?;
 
+    let local = context::LocalDimensions::new(systems);
     for (idx, ct) in transforms().enumerate() {
-        let mut resolve = |terminal_key: &'static str, system_ref: &CoordinateSystemRef| {
-            let Some(name) = system_ref.as_local() else {
-                return Ok(None);
-            };
-            let cs = systems.iter().find(|cs| cs.name == name);
-            if cs.is_none() {
-                accum.with_keys(&[idx.into(), terminal_key.into(), "name".into()], |a| {
-                    a.diagnose(
-                        Level::Error,
-                        format_args!("unknown coordinate system '{name}'"),
-                    )
-                })?;
-            }
-            Ok::<_, DiagnosticError>(cs)
-        };
-        let input_cs = resolve("input", &ct.input)?;
-        let output_cs = resolve("output", &ct.output)?;
-
-        match (input_cs, output_cs) {
-            (Some(i), Some(o)) => {
-                if ct.transform.check_ndim(i.ndim(), o.ndim()) == Some(false) {
-                    accum.diagnose_at(
-                        idx,
-                        Level::Error,
-                        format_args!(
-                            "transformation is not compatible with input coordinate system \
-                             '{}' ({}D) and output coordinate system '{}' ({}D)",
-                            i.name,
-                            i.ndim(),
-                            o.name,
-                            o.ndim()
-                        ),
-                    )?;
-                }
-            }
-            (Some(cs), None) => {
-                check_one_side(accum, idx, "input", ct.input_ndim(), cs)?;
-            }
-            (None, Some(cs)) => {
-                check_one_side(accum, idx, "output", ct.output_ndim(), cs)?;
-            }
-            (None, None) => (),
-        }
+        accum.with_key(idx, |a| {
+            let dimensions = local.transform(a, &ct.transform)?;
+            local.bind(a, dimensions, Some(&ct.input), Some(&ct.output))?;
+            Ok(())
+        })?;
     }
     Ok(())
+}
+
+/// Rank constraints on a transform after resolving its nested local references.
+pub(super) fn dimensions_with_local_refs(
+    accum: &mut Accumulator,
+    systems: &[super::CoordinateSystem],
+    transform: &Transform,
+) -> Result<TransformDimensions, DiagnosticError> {
+    context::LocalDimensions::new(systems).transform(accum, transform)
 }
 
 /// Check that all coordinate systems and transform endpoints form a single connected component.
@@ -452,35 +413,6 @@ fn validate_graph_connectedness<'a>(
 
     if visited.len() < adj.len() {
         accum.diagnose(Level::Error, "coordinate systems graph is not connected")?;
-    }
-    Ok(())
-}
-
-/// Compare a transformation's dimensionality on one side with that of a coordinate system.
-fn check_one_side(
-    accum: &mut Accumulator,
-    idx: usize,
-    terminal_key: &'static str,
-    transform_ndim: Option<usize>,
-    cs: &super::CoordinateSystem,
-) -> Result<(), DiagnosticError> {
-    use crate::NDim;
-
-    let Some(n) = transform_ndim else {
-        return Ok(());
-    };
-    let expected = cs.ndim();
-    if n != expected {
-        accum.with_keys(&[idx.into(), terminal_key.into()], |a| {
-            a.diagnose(
-                Level::Error,
-                format_args!(
-                    "transformation {terminal_key} dimensionality {n} does not match \
-                 coordinate system '{}' dimensionality {expected}",
-                    cs.name
-                ),
-            )
-        })?;
     }
     Ok(())
 }

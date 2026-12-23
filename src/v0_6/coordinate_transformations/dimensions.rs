@@ -85,6 +85,17 @@ impl TransformDimensions {
         self.0.is_some()
     }
 
+    pub(super) fn bind(self, input: Option<usize>, output: Option<usize>) -> Self {
+        let mut result = self;
+        if let Some(input) = input {
+            result = result.restrict_input(input..=input);
+        }
+        if let Some(output) = output {
+            result = result.restrict_output(output..=output);
+        }
+        result
+    }
+
     pub(super) fn restrict_input(self, bounds: RangeInclusive<usize>) -> Self {
         Self(self.0.and_then(|ranks| ranks.restrict_input(&bounds)))
     }

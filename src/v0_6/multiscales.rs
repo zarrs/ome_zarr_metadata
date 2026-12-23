@@ -15,7 +15,9 @@ pub use crate::v0_5::MultiscaleImageMetadata;
 use super::coordinate_systems::{
     find_system, validate_coordinate_systems, validate_multiscale_axes,
 };
-use super::coordinate_transformations::{convert_prev_transforms, require_named_io};
+use super::coordinate_transformations::{
+    convert_prev_transforms, dimensions_with_local_refs, require_named_io,
+};
 use super::{CoordinateSystem, CoordinateSystemRef, CoordinateTransform, SubTransform, Transform};
 
 /// `multiscales` element metadata. Describes a multiscale image.
@@ -61,24 +63,6 @@ impl MaybeNDim for MultiscaleImage {
     }
 }
 
-fn check_ndim(
-    accum: &mut Accumulator,
-    key: &'static str,
-    got: Option<usize>,
-    expected: Option<usize>,
-) -> Result<(), DiagnosticError> {
-    if let (Some(g), Some(e)) = (got, expected)
-        && g != e
-    {
-        accum.diagnose_at(
-            key,
-            Level::Error,
-            format_args!("dimensionality {g} does not match coordinate system dimensionality {e}"),
-        )?;
-    }
-    Ok(())
-}
-
 impl Validate for MultiscaleImage {
     fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         accum.with_key("coordinateSystems", |a| {
@@ -111,31 +95,36 @@ impl Validate for MultiscaleImage {
                         format_args!("duplicate path '{}'", ds.path),
                     )?;
                 }
-                a.with_keys(&[idx.into(), "coordinateTransformations".into()], |a2| {
-                    let Some(ct) = ds.transform() else {
-                        return Ok(());
-                    };
-                    let Some(out) = ds.output_name() else {
-                        return Ok(());
-                    };
-                    if Some(out) != intrinsic {
-                        a2.diagnose_at(
-                            0,
+                let Some(ct) = ds.transform() else {
+                    continue;
+                };
+                let Some(out) = ct.output.name.as_deref() else {
+                    continue;
+                };
+                a.with_keys(&[idx.into(), "coordinateTransformations".into(), 0.into()], |a| {
+                    let is_intrinsic = Some(out) == intrinsic;
+                    if !is_intrinsic {
+                        a.diagnose(
                             Level::Error,
                             "output coordinate system differs from other datasets",
                         )?;
-                    } else if self.get_coordinate_system(out).is_none() {
-                        a2.diagnose_at(
-                            0,
+                    } else if intrinsic_ndim.is_none() {
+                        a.diagnose(
                             Level::Error,
                             format_args!("unknown coordinate system '{out}'"),
                         )?;
                     }
-                    a2.with_key(0, |a3| {
-                        check_ndim(a3, "input", ct.input_ndim(), intrinsic_ndim)?;
-                        check_ndim(a3, "output", ct.output_ndim(), intrinsic_ndim)?;
-                        Ok(())
-                    })?;
+                    let dimensions = dimensions_with_local_refs(a, &self.coordinate_systems, &ct.transform)?;
+                    if let Some(rank) = intrinsic_ndim
+                        && is_intrinsic
+                        && dimensions.is_possible()
+                        && !dimensions.is_compatible(Some(rank), Some(rank))
+                    {
+                        a.diagnose(
+                            Level::Error,
+                            format_args!("transformation is incompatible with the intrinsic dimensionality {rank}"),
+                        )?;
+                    }
                     Ok(())
                 })?;
             }
