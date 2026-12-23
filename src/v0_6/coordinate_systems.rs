@@ -45,7 +45,13 @@ impl From<crate::v0_5::AxisType> for AxisType {
             crate::v0_5::AxisType::Space => Self::Space,
             crate::v0_5::AxisType::Time => Self::Time,
             crate::v0_5::AxisType::Channel => Self::Channel,
-            crate::v0_5::AxisType::Custom(s) => Self::Custom(s),
+            // Custom types in 0.5 which 0.6 predefines.
+            crate::v0_5::AxisType::Custom(s) => match s.as_str() {
+                "array" => Self::Array,
+                "coordinate" => Self::Coordinate,
+                "displacement" => Self::Displacement,
+                _ => Self::Custom(s),
+            },
         }
     }
 }
@@ -374,6 +380,40 @@ mod tests {
         let err = strict.validate(scene).unwrap_err();
         assert_eq!(err.len(), 2, "{err}");
         assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn upgrade_maps_predefined_axis_types() {
+        for (name, expected, valid) in [
+            ("array", AxisType::Array, false),
+            ("coordinate", AxisType::Coordinate, true),
+            ("displacement", AxisType::Displacement, true),
+            ("other", AxisType::Custom("other".into()), true),
+        ] {
+            let old: crate::v0_5::MultiscaleImage = serde_json::from_value(serde_json::json!({
+                "axes": [
+                    {"name": "c", "type": name},
+                    {"name": "y", "type": "space"},
+                    {"name": "x", "type": "space"}
+                ],
+                "datasets": [{
+                    "path": "s0",
+                    "coordinateTransformations": [{"type": "scale", "scale": [1, 1, 1]}]
+                }]
+            }))
+            .unwrap();
+            old.validate().unwrap();
+            let upgraded = crate::v0_6::MultiscaleImage::try_from(old).unwrap();
+            let reread: crate::v0_6::MultiscaleImage =
+                serde_json::from_value(serde_json::to_value(&upgraded).unwrap()).unwrap();
+            for image in [upgraded, reread] {
+                assert_eq!(
+                    image.coordinate_systems[0].axes[0].r#type,
+                    Some(expected.clone())
+                );
+                assert_eq!(image.validate().is_ok(), valid, "{name}");
+            }
+        }
     }
 
     #[test]
