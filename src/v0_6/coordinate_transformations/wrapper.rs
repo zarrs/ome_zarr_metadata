@@ -32,6 +32,17 @@ impl Sequence {
         }
         (current, None)
     }
+
+    pub(super) fn report_join(
+        accum: &mut Accumulator,
+        child: usize,
+    ) -> Result<(), DiagnosticError> {
+        accum.diagnose_at(
+            child,
+            Level::Error,
+            "input dimensionality is incompatible with the previous transformations",
+        )
+    }
 }
 
 impl Validate for Sequence {
@@ -41,42 +52,9 @@ impl Validate for Sequence {
                 a.diagnose(Level::Error, "empty")?;
             }
             a.validate_iter(&self.transformations)?;
-            let mut cur: Option<usize> = None;
-            for (idx, t) in self.transformations.iter().enumerate() {
-                if let Some(d) = cur {
-                    if let Some(i) = t.input_ndim()
-                        && i != d
-                    {
-                        a.diagnose_at(
-                            idx,
-                            Level::Error,
-                            format_args!(
-                                "input dimensionality {i} does not match previous output {d}"
-                            ),
-                        )?;
-                    } else if let Some(o) = t.infer_output_ndim(d) {
-                        if t.check_ndim(d, o) == Some(false) {
-                            a.diagnose_at(
-                                idx,
-                                Level::Error,
-                                format_args!(
-                                    "transformation is not compatible with previous output dimensionality {d}"
-                                ),
-                            )?;
-                        }
-                    } else if matches!(t.transform, Transform::ProjectAxis(_)) {
-                        a.diagnose_at(
-                            idx,
-                            Level::Error,
-                            format_args!(
-                                "projectAxis drops more dimensions than previous output dimensionality {d}"
-                            ),
-                        )?;
-                    }
-                    cur = t.infer_output_ndim(d);
-                } else {
-                    cur = t.output_ndim();
-                }
+            let (_, conflict) = Self::compose(self.transformations.iter().map(|t| t.dimensions()));
+            if let Some(child) = conflict {
+                Self::report_join(a, child)?;
             }
             Ok(())
         })?;
@@ -176,10 +154,12 @@ pub struct Bijection {
     pub inverse: Box<SubTransform>,
 }
 
-fn opts_compatible(a: Option<usize>, b: Option<usize>) -> bool {
-    match (a, b) {
-        (Some(x), Some(y)) => x == y,
-        _ => true,
+impl Bijection {
+    pub(super) fn report_rank_conflict(accum: &mut Accumulator) -> Result<(), DiagnosticError> {
+        accum.diagnose(
+            Level::Error,
+            "forward and inverse transformations have no common input and output dimensionality",
+        )
     }
 }
 
@@ -187,28 +167,6 @@ impl Validate for Bijection {
     fn validate_inner(&self, accum: &mut Accumulator) -> Result<(), DiagnosticError> {
         accum.validate_member_at("forward", self.forward.as_ref())?;
         accum.validate_member_at("inverse", self.inverse.as_ref())?;
-        if !opts_compatible(self.forward.output_ndim(), self.inverse.input_ndim()) {
-            accum.diagnose_at(
-                "forward",
-                Level::Error,
-                format_args!(
-                    "output dimensionality {} does not match inverse input dimensionality {}",
-                    self.forward.output_ndim().unwrap_or_default(),
-                    self.inverse.input_ndim().unwrap_or_default()
-                ),
-            )?;
-        }
-        if !opts_compatible(self.inverse.output_ndim(), self.forward.input_ndim()) {
-            accum.diagnose_at(
-                "inverse",
-                Level::Error,
-                format_args!(
-                    "output dimensionality {} does not match forward input dimensionality {}",
-                    self.inverse.output_ndim().unwrap_or_default(),
-                    self.forward.input_ndim().unwrap_or_default()
-                ),
-            )?;
-        }
         if let (Some(fi), Some(io)) = (self.forward.input.as_ref(), self.inverse.output.as_ref())
             && fi != io
         {
@@ -223,15 +181,13 @@ impl Validate for Bijection {
                 a.diagnose(Level::Error, "inverse input does not match forward output")
             })?;
         }
-        if let (Some(i), Some(o)) = (self.input_ndim(), self.output_ndim())
-            && i != o
+        let forward = self.forward.dimensions();
+        let inverse = self.inverse.dimensions();
+        if forward.is_possible()
+            && inverse.is_possible()
+            && !forward.intersect_preserved_ranks(inverse).is_possible()
         {
-            accum.diagnose(
-                Level::Error,
-                format_args!(
-                    "bijection input dimensionality {i} must equal output dimensionality {o}"
-                ),
-            )?;
+            Self::report_rank_conflict(accum)?;
         }
         Ok(())
     }
@@ -279,6 +235,12 @@ impl Validate for ByDimension {
                 a.diagnose(Level::Error, "empty")?;
             }
             a.validate_iter(&self.transformations)?;
+            if self.min_input_rank().is_none() {
+                a.diagnose(
+                    Level::Error,
+                    "input axis index is out of range for any input rank",
+                )?;
+            }
             let mut outputs = BTreeSet::default();
             for (idx, t) in self.transformations.iter().enumerate() {
                 for o in t.output_axes.iter() {
@@ -292,9 +254,7 @@ impl Validate for ByDimension {
                     }
                 }
             }
-            if let Some(max) = outputs.last()
-                && *max + 1 != outputs.len()
-            {
+            if !output_axes_are_contiguous(&outputs) {
                 a.diagnose(Level::Error, "output axes are not contiguous from 0")?;
             }
             Ok(())
@@ -387,6 +347,38 @@ impl ByDimensionItem {
     pub(super) fn fits(&self, dimensions: &TransformDimensions) -> bool {
         dimensions.is_compatible(Some(self.input_axes.len()), Some(self.output_axes.len()))
     }
+
+    pub(super) fn report_rank_conflict(
+        &self,
+        accum: &mut Accumulator,
+        dimensions: &TransformDimensions,
+    ) -> Result<(), DiagnosticError> {
+        let input = self.input_axes.len();
+        let output = self.output_axes.len();
+        let mut endpoints_match = true;
+        for (key, count, allowed) in [
+            ("inputAxes", input, dimensions.input_range()),
+            ("outputAxes", output, dimensions.output_range()),
+        ] {
+            if let Some(allowed) = allowed
+                && !allowed.contains(&count)
+            {
+                endpoints_match = false;
+                accum.diagnose_at(
+                    key,
+                    Level::Error,
+                    format_args!("length {count} is outside the permitted rank range {allowed:?}"),
+                )?;
+            }
+        }
+        if endpoints_match {
+            accum.diagnose(
+                Level::Error,
+                format_args!("transformation is not compatible with {input} input axes and {output} output axes"),
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl Validate for ByDimensionItem {
@@ -394,41 +386,9 @@ impl Validate for ByDimensionItem {
         accum.validate_member_at("transformation", &self.transformation)?;
         unique_indices(accum, "inputAxes", &self.input_axes)?;
         unique_indices(accum, "outputAxes", &self.output_axes)?;
-        let mut matched = true;
-        if let Some(n) = self.transformation.input_ndim()
-            && n != self.input_axes.len()
-        {
-            matched = false;
-            accum.diagnose_at(
-                "inputAxes",
-                Level::Error,
-                format_args!("length does not match transformation input dimensionality {n}"),
-            )?;
-        }
-        if let Some(n) = self.transformation.output_ndim()
-            && n != self.output_axes.len()
-        {
-            matched = false;
-            accum.diagnose_at(
-                "outputAxes",
-                Level::Error,
-                format_args!("length does not match transformation output dimensionality {n}"),
-            )?;
-        }
-        if matched
-            && self
-                .transformation
-                .check_ndim(self.input_axes.len(), self.output_axes.len())
-                == Some(false)
-        {
-            accum.diagnose(
-                Level::Error,
-                format_args!(
-                    "transformation is not compatible with {} input axes and {} output axes",
-                    self.input_axes.len(),
-                    self.output_axes.len()
-                ),
-            )?;
+        let dimensions = self.transformation.dimensions();
+        if dimensions.is_possible() && !self.fits(&dimensions) {
+            self.report_rank_conflict(accum, &dimensions)?;
         }
         Ok(())
     }
@@ -576,5 +536,22 @@ mod tests {
         assert_eq!(dimensions.output_range(), Some(0..=usize::MAX - 1));
         assert!(!dimensions.is_compatible(Some(usize::MAX), Some(usize::MAX)));
         assert!(dimensions.is_compatible(Some(usize::MAX - 1), Some(usize::MAX - 1)));
+    }
+
+    #[test]
+    fn unrepresentable_or_missing_axis_index() {
+        for (input, output) in [(usize::MAX, 0), (0, usize::MAX), (0, 1)] {
+            let transform: Transform = serde_json::from_value(serde_json::json!({
+                "type": "byDimension",
+                "transformations": [{
+                    "inputAxes": [input],
+                    "outputAxes": [output],
+                    "transformation": {"type": "identity"}
+                }]
+            }))
+            .unwrap();
+            assert!(transform.validate().is_err());
+            assert!(!transform.dimensions().is_compatible(None, None));
+        }
     }
 }

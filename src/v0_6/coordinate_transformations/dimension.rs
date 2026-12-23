@@ -91,6 +91,12 @@ impl Validate for ProjectAxis {
         }
         unique_indices(accum, "droppedInputs", &self.dropped_inputs)?;
         unique_indices(accum, "createdOutputs", &self.created_outputs)?;
+        if !self.dimensions().is_possible() {
+            accum.diagnose(
+                Level::Error,
+                "axis indices cannot fit the required input and output ranks",
+            )?;
+        }
         Ok(())
     }
 }
