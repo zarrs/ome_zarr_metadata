@@ -25,6 +25,20 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo build ${{ matrix.features }}
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target wasm32-wasip1 --features cli --bin ome_zarr_metadata_validate
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/wasm32-wasip1/release/ome_zarr_metadata_validate.wasm
+          archive: false
+          if-no-files-found: error
   test:
     runs-on: ubuntu-latest
     steps:

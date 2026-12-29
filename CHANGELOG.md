@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - oztest support, including updating/ fixing a lot of validation
 - justfile
 - prek configuration
+- Read attributes from stdin with `ome_zarr_metadata_validate -` and run the validator as a standalone WASI command
 
 ### Changed
 
