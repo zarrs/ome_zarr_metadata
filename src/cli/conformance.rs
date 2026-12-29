@@ -39,13 +39,13 @@ impl FromStr for VersionSelection {
 #[derive(Debug, Parser)]
 #[command(author, version, about = "CLI for validating OME-Zarr metadata, compatible with ome_zarr_conformance.py.", long_about = None)]
 struct CliArgs {
-    /// Optional OME-Zarr version constraint as a PEP440 specifier (e.g., '>=0.4,<0.5')
+    /// OME-Zarr version to validate against (e.g., 0.5). Auto-detect if omitted.
     #[arg(short = 'o', long = "ome-zarr-version")]
     ome_zarr_version: Option<VersionSelection>,
     #[clap(flatten)]
     verbosity: clap_verbosity_flag::Verbosity,
 
-    /// JSON string representing the `attributes` field of a Zarr metadata document; for OME-Zar v0.5 and later, this should include the "ome" key
+    /// Zarr attributes as JSON, or - to read from stdin. Include the "ome" key for OME-Zarr 0.5 and later.
     #[arg(value_name = "JSON")]
     json: String,
 }
@@ -98,12 +98,16 @@ fn get_output(parsed: &CliArgs) -> Output {
     }
 }
 
-fn main() {
-    let parsed = CliArgs::parse();
+fn main() -> std::io::Result<()> {
+    let mut parsed = CliArgs::parse();
     env_logger::Builder::new()
         .filter_level(parsed.verbosity.into())
         .init();
 
+    if parsed.json == "-" {
+        parsed.json = std::io::read_to_string(std::io::stdin().lock())?;
+    }
     let output = get_output(&parsed);
     output.print();
+    Ok(())
 }
